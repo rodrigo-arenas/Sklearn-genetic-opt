@@ -158,7 +158,8 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `get_support(indices=False)` | Return the mask or indices of selected features |
 | `get_feature_names_out(input_features=None)` | Return the selected feature names |
 | `predict(X, **params)` | Predict on selected features with the refitted estimator. For example, `mean, std = selector.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request `return_std` on the regressor. |
-| `predict_proba(X)` | Predict class probabilities |
+| `predict_proba(X, **params)` / `predict_log_proba(X, **params)` | Return probabilities or log-probabilities from the refitted classifier on the selected columns. With metadata routing enabled, a classifier pipeline can receive preprocessing metadata for the new rows. |
+| `decision_function(X, **params)` | Return decision scores on the selected columns when the refitted estimator supports them. This method forwards inference parameters in the same way as `predict_proba`. |
 | `score_samples(X)` | Return per-sample scores when the refitted estimator exposes that method |
 | `score(X, y=None, *, sample_weight=None)` | Score the selected features with the configured scorer, the default anomaly scorer, or the search objective for multi-metric scoring. Requires refitting. |
 

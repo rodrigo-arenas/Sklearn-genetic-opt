@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both searches forward parameters for `predict_proba`, `predict_log_proba`
+  and `decision_function`. With metadata routing enabled, a classifier pipeline
+  inside either search can receive preprocessing metadata for held-out rows.
+
 - `GASearchCV.transform` forwards transformation parameters to the fitted winner.
   For example, a searched `StandardScaler` can receive its `copy` option when
   transforming new samples in a pipeline.

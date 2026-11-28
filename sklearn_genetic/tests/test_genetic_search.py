@@ -2705,6 +2705,46 @@ def test_pipeline_predict_forwards_regression_uncertainty(search_type, routed):
             )
 
 
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("method", ["predict_proba", "predict_log_proba", "decision_function"])
+def test_classifier_pipeline_routes_held_out_offsets(search_type, method):
+    from sklearn import config_context
+    from sklearn.base import BaseEstimator, TransformerMixin
+    from sklearn.datasets import make_classification
+    from sklearn.linear_model import LogisticRegression
+
+    class Offset(TransformerMixin, BaseEstimator):
+        def fit(self, X, y=None):
+            self.n_features_in_ = X.shape[1]
+            return self
+
+        def transform(self, X, correction=None):
+            return X if correction is None else X + correction[:, None]
+
+    X, y = make_classification(
+        n_samples=80, n_features=4, n_informative=3, n_redundant=0, random_state=8
+    )
+    options = (
+        {"param_grid": {"logisticregression__C": Categorical([1.0])}}
+        if search_type is GASearchCV
+        else {}
+    )
+    with config_context(enable_metadata_routing=True):
+        classifier = make_pipeline(
+            Offset().set_transform_request(correction="batch"),
+            LogisticRegression(solver="liblinear", random_state=17),
+        )
+        search = _small_search(search_type, classifier, cv=2, **options)
+        pipeline = make_pipeline(search).fit(X[:-8], y[:-8])
+        held_out = X[-8:]
+        inputs = search.transform(held_out) if search_type is GAFeatureSelectionCV else held_out
+        batch = np.linspace(0.2, 1.0, len(held_out))
+        response = getattr(search.best_estimator_, method)
+        expected = response(inputs, batch=batch)
+        assert not np.allclose(expected, response(inputs))
+        np.testing.assert_allclose(getattr(pipeline, method)(held_out, batch=batch), expected)
+
+
 def test_wrong_get_item():
     clf = SGDClassifier(loss="modified_huber", fit_intercept=True)
     generations = 8

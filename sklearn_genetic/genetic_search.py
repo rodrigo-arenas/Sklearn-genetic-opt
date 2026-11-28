@@ -1082,10 +1082,12 @@ class _FinalSelectionMixin:
 
     def _add_predict_routing(self, router):
         if self.refit:
-            router.add(
-                predictor=getattr(self, "best_estimator_", self.estimator),
-                method_mapping=MethodMapping().add(caller="predict", callee="predict"),
-            )
+            predictor = getattr(self, "best_estimator_", self.estimator)
+            mapping = MethodMapping()
+            for method in ("predict", "predict_proba", "predict_log_proba", "decision_function"):
+                if callable(getattr(predictor, method, None)):
+                    mapping.add(caller=method, callee=method)
+            router.add(predictor=predictor, method_mapping=mapping)
         return router
 
     def _call_refitted_estimator(self, method, receiver, X, params):
@@ -2656,21 +2658,36 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             )
         return self._add_predict_routing(router.add_self_request(request))
 
+    def _refitted_response(self, method, X, params, receiver="predictor"):
+        if not params:
+            return getattr(super(), method)(X)
+        check_is_fitted(self, "best_estimator_")
+        return self._call_refitted_estimator(method, receiver, X, params)
+
     @available_if(_search_estimator_has("predict"))
     def predict(self, X, **params):
         """Predict with the refitted estimator, forwarding its prediction parameters."""
-        if not params:
-            return super().predict(X)
-        check_is_fitted(self, "best_estimator_")
-        return self._call_refitted_estimator("predict", "predictor", X, params)
+        return self._refitted_response("predict", X, params)
+
+    @available_if(_search_estimator_has("predict_proba"))
+    def predict_proba(self, X, **params):
+        """Predict class probabilities with the refitted classifier."""
+        return self._refitted_response("predict_proba", X, params)
+
+    @available_if(_search_estimator_has("predict_log_proba"))
+    def predict_log_proba(self, X, **params):
+        """Predict class log-probabilities with the refitted classifier."""
+        return self._refitted_response("predict_log_proba", X, params)
+
+    @available_if(_search_estimator_has("decision_function"))
+    def decision_function(self, X, **params):
+        """Compute decision scores with the refitted classifier."""
+        return self._refitted_response("decision_function", X, params)
 
     @available_if(_search_estimator_has("transform"))
     def transform(self, X, **params):
         """Transform new rows with the refitted estimator and its transformation parameters."""
-        if not params:
-            return super().transform(X)
-        check_is_fitted(self, "best_estimator_")
-        return self._call_refitted_estimator("transform", "transformer", X, params)
+        return self._refitted_response("transform", X, params, receiver="transformer")
 
     def score(self, X, y=None, **params):
         """Score the refitted estimator using the selected metric."""
@@ -3946,7 +3963,7 @@ class GAFeatureSelectionCV(
         return self._transform(X)
 
     @available_if(_search_estimator_has("decision_function"))
-    def decision_function(self, X):
+    def decision_function(self, X, **params):
         """Call decision_function on the estimator with the best found features.
        Only available if ``refit=True`` and the underlying estimator supports
        ``decision_function``.
@@ -3965,7 +3982,7 @@ class GAFeatureSelectionCV(
            the best found parameters.
        """
         X = self._transform_for_prediction(X)
-        return self.best_estimator_.decision_function(X)
+        return self._call_refitted_estimator("decision_function", "predictor", X, params)
 
     @available_if(_search_estimator_has("predict"))
     def predict(self, X, **params):
@@ -3991,7 +4008,7 @@ class GAFeatureSelectionCV(
         return self._call_refitted_estimator("predict", "predictor", X, params)
 
     @available_if(_search_estimator_has("predict_log_proba"))
-    def predict_log_proba(self, X):
+    def predict_log_proba(self, X, **params):
         """Call predict_log_proba on the estimator with the best found features.
         Only available if ``refit=True`` and the underlying estimator supports
         ``predict_log_proba``.
@@ -4010,10 +4027,10 @@ class GAFeatureSelectionCV(
             Multi-output classifiers can return one array per output.
         """
         X = self._transform_for_prediction(X)
-        return self.best_estimator_.predict_log_proba(X)
+        return self._call_refitted_estimator("predict_log_proba", "predictor", X, params)
 
     @available_if(_search_estimator_has("predict_proba"))
-    def predict_proba(self, X):
+    def predict_proba(self, X, **params):
         """Call predict_proba on the estimator with the best found features.
         Only available if ``refit=True`` and the underlying estimator supports
         ``predict_proba``.
@@ -4032,7 +4049,7 @@ class GAFeatureSelectionCV(
             Multi-output classifiers can return one array per output.
         """
         X = self._transform_for_prediction(X)
-        return self.best_estimator_.predict_proba(X)
+        return self._call_refitted_estimator("predict_proba", "predictor", X, params)
 
     def _can_score(self):
         return self.refit and self._supports_response("score")

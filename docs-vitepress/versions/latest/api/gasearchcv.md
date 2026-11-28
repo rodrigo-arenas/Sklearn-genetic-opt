@@ -122,7 +122,8 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `inverse_transform(X)` | Reconstruct inputs with the refitted transformer when it supports that operation. |
 | `set_output(*, transform=None)` | Configure a wrapped estimator that supports `set_output` with refitting enabled. Pass `"pandas"`, `"polars"` or `"default"`. Omitting the argument keeps its current setting. |
 | `get_feature_names_out(input_features=None)` | Return output column names from the refitted estimator if it implements this method. `ColumnTransformer` uses these names when combining branches. |
-| `predict_proba(X)` | Predict class probabilities (if estimator supports it) |
+| `predict_proba(X, **params)` / `predict_log_proba(X, **params)` | Return probabilities or log-probabilities in the refitted classifier's class order. With metadata routing enabled, a classifier pipeline can receive metadata requested by its preprocessing steps for the new rows. |
+| `decision_function(X, **params)` | Return decision scores when the refitted estimator supports them. This method forwards inference parameters in the same way as `predict_proba`. |
 | `score(X, y=None, **params)` | Evaluate the refitted estimator using the configured scorer, or the search objective with multiple scorers. Scorer metadata requires metadata routing. |
 | `get_params()` / `set_params()` | Standard sklearn estimator interface |
 
