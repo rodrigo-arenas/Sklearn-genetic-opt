@@ -7,8 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
-- `GASearchCV.fit_predict` returns training labels from the refitted winner,
-  including in pipelines ending in a transductive clusterer such as `DBSCAN`.
+- Both searches support `fit_predict` in pipelines ending in a transductive
+  clusterer such as `DBSCAN`. The refitted winner labels the training rows
+  using the selected hyperparameters or feature columns.
 
 - Feature selection passes dense multilabel indicators to stacking classifiers,
   including inside pipelines and when selecting features with `refit=False`.

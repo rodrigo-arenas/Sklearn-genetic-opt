@@ -2215,6 +2215,84 @@ def test_validation_feature_mask_is_local_to_the_routed_recipient(validation_pip
     np.testing.assert_array_equal(fitted.reference_[1], X[-8:])
 
 
+def _validation_label_selector(model, pipeline_options):
+    return GAFeatureSelectionCV(
+        make_pipeline(FunctionTransformer(), model, **pipeline_options),
+        scoring="accuracy",
+        max_features=2,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    )
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_fit_predict_keeps_fit_only_metadata_in_candidate_folds(
+    validation_pipeline_options, grouped
+):
+    from sklearn import config_context
+    from sklearn.utils.metadata_routing import MetadataRouter, MethodMapping
+
+    class FitReference(DummyClassifier):
+        def fit(self, X, y, *, X_val=None, groups=None):
+            if grouped:
+                assert len(groups) == len(X)
+                return super().fit(X, y)
+            expected_width = X.shape[1] if validation_pipeline_options else reference.shape[1]
+            assert X_val.shape == (len(reference), expected_width)
+            return super().fit(X, y)
+
+        def fit_predict(self, X, y):
+            return super().fit(X, y).predict(X)
+
+        def get_metadata_routing(self):
+            return MetadataRouter(owner=type(self).__name__).add(
+                fit_only=super().get_metadata_routing(),
+                method_mapping=MethodMapping().add(caller="fit", callee="fit"),
+            )
+
+    X, y = load_iris(return_X_y=True)
+    reference = X[-7:]
+    with config_context(enable_metadata_routing=True):
+        model = FitReference().set_fit_request(**{"groups" if grouped else "X_val": True})
+        selector = _validation_label_selector(model, validation_pipeline_options)
+        if grouped:
+            selector.set_params(cv=GroupKFold(2))
+            params = {"groups": np.arange(len(y)) % 6}
+        else:
+            params = {"X_val": reference}
+        labels = make_pipeline(selector).fit_predict(X, y, **params)
+        np.testing.assert_array_equal(labels, selector.predict(X))
+
+
+def test_fit_predict_projects_only_declared_training_metadata(validation_pipeline_options):
+    from sklearn import config_context
+
+    class ReferenceClassifier(DummyClassifier):
+        def predict(self, X, X_val=None, original=None):
+            if X_val is None:
+                return super().predict(X)
+            return np.full(len(X), X_val.sum() - original.sum())
+
+        def fit_predict(self, X, y, **params):
+            return self.fit(X, y).predict(X, **params)
+
+    X, y = load_iris(return_X_y=True)
+    reference = X[-7:]
+    with config_context(enable_metadata_routing=True):
+        model = ReferenceClassifier().set_predict_request(X_val="external", original="external")
+        selector = _validation_label_selector(model, validation_pipeline_options)
+        labels = make_pipeline(selector).fit_predict(X, y, external=reference)
+        mask = selector.get_support() if validation_pipeline_options else slice(None)
+        np.testing.assert_allclose(
+            labels, np.full(len(X), reference[:, mask].sum() - reference.sum())
+        )
+
+
 @pytest.mark.parametrize("declared", ["X_val", "sample_weight"])
 def test_unused_validation_input_preserves_native_pipeline_for_scoring(
     validation_pipeline_options, declared

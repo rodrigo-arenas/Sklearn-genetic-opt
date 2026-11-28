@@ -2719,12 +2719,15 @@ def test_column_transformer_names_match_the_searched_encoding(as_frame):
 
 
 @pytest.mark.parametrize("routing", [False, True])
-def test_pipeline_fit_predict_searches_then_labels_training_rows_once(routing):
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_pipeline_fit_predict_searches_then_labels_training_rows_once(routing, search_type):
     from sklearn import config_context
     from sklearn.cluster import DBSCAN
     from sklearn.metrics import pairwise_distances_argmin_min
+    from sklearn.model_selection import GroupKFold
 
     X = np.array([[0.0], [4.0], [0.1], [4.1], [0.2], [4.2], [10.0], [4.3]])
+    X = np.column_stack((X, X[:, 0] / 2))
     weights = np.array([1, 1, 1, 1, 1, 1, 2, 1])
     full_fits = []
 
@@ -2737,31 +2740,45 @@ def test_pipeline_fit_predict_searches_then_labels_training_rows_once(routing):
     def score(estimator, X):
         return -pairwise_distances_argmin_min(X, estimator.components_)[1].mean()
 
-    cv = KFold(2)
+    cv = GroupKFold(2)
+    groups = np.repeat([0, 1], 4)
     with config_context(enable_metadata_routing=routing):
         model = CountedDBSCAN(min_samples=2)
         if routing:
             model.set_fit_request(sample_weight="density_weight")
-        search = _small_search(
-            GASearchCV,
-            model,
-            cv=cv,
-            param_grid={"eps": Categorical([0.1, 0.5])},
-            warm_start_configs=[{"eps": 0.1}, {"eps": 0.5}],
-            scoring=score,
+        options = (
+            {
+                "param_grid": {"eps": Categorical([0.2, 0.5])},
+                "warm_start_configs": [{"eps": 0.2}, {"eps": 0.5}],
+            }
+            if search_type is GASearchCV
+            else {"max_features": 1}
         )
+        search = _small_search(search_type, model, cv=cv, scoring=score, **options)
+        if routing:
+            search.set_fit_request(groups="batch")
         pipeline = make_pipeline(search)
-        params = {"density_weight" if routing else "gasearchcv__sample_weight": weights}
+        params = {
+            "density_weight" if routing else f"{pipeline.steps[0][0]}__sample_weight": weights
+        }
+        params["batch" if routing else f"{pipeline.steps[0][0]}__groups"] = groups
         labels = pipeline.fit_predict(X, **params)
-        for row, candidate in enumerate(search.cv_results_["params"]):
+        if search_type is GASearchCV:
+            candidates = [(params, X) for params in search.cv_results_["params"]]
+            winning_params, selected = search.best_params_, X
+        else:
+            candidates = [({}, X[:, mask]) for mask in search.cv_results_["features"]]
+            winning_params, selected = {}, X[:, search.get_support()]
+            np.testing.assert_array_equal(search.transform(X), selected)
+        for row, (candidate, columns) in enumerate(candidates):
             native = DBSCAN(min_samples=2, **candidate)
-            for fold, (train, test) in enumerate(cv.split(X)):
-                native.fit(X[train], sample_weight=weights[train])
+            for fold, (train, test) in enumerate(cv.split(X, groups=groups)):
+                native.fit(columns[train], sample_weight=weights[train])
                 assert search.cv_results_[f"split{fold}_test_score"][row] == pytest.approx(
-                    score(native, X[test])
+                    score(native, columns[test])
                 )
-        expected = DBSCAN(min_samples=2, **search.best_params_).fit_predict(
-            X, sample_weight=weights
+        expected = DBSCAN(min_samples=2, **winning_params).fit_predict(
+            selected, sample_weight=weights
         )
         np.testing.assert_array_equal(labels, expected)
         np.testing.assert_array_equal(search.best_estimator_.labels_, expected)
@@ -2949,13 +2966,25 @@ def test_inverse_transform_preserves_the_installed_sklearn_Xt_contract():
 
 @pytest.mark.parametrize("method", ["fit_transform", "fit_predict"])
 @pytest.mark.parametrize(
-    "winner_requests_groups, fitted", [(True, False), (False, False), (True, True)]
+    "winner_requests_groups, fitted, legacy_stage",
+    [
+        (True, False, None),
+        (False, False, None),
+        (True, True, None),
+        (True, False, "search"),
+        (True, False, "finalists"),
+    ],
 )
 def test_training_only_groups_are_validated_against_the_winner(
-    method, winner_requests_groups, fitted
+    method, winner_requests_groups, fitted, legacy_stage
 ):
     from sklearn import config_context
     from sklearn.base import BaseEstimator
+    from sklearn.model_selection import GroupKFold
+
+    class LegacyGroups:
+        def split(self, X, y=None, groups=None):
+            return GroupKFold(2).split(X, y, groups)
 
     class GroupColumn(BaseEstimator):
         def fit(self, X, y=None):
@@ -2986,7 +3015,10 @@ def test_training_only_groups_are_validated_against_the_winner(
             GASearchCV,
             make_pipeline(template),
             param_grid={type(template).__name__.lower(): Categorical([winner])},
-            cv=_UngroupedCV(),
+            cv=LegacyGroups() if legacy_stage == "search" else _UngroupedCV(),
+            final_selection=legacy_stage == "finalists",
+            final_selection_cv=LegacyGroups(),
+            final_selection_top_k=1,
             scoring=lambda estimator, X: 1.0,
         )
         if fitted:

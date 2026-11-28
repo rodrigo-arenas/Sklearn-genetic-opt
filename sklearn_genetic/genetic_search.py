@@ -529,22 +529,19 @@ class _FeatureMetadataPipeline(Pipeline):
         candidate._feature_mask = self._feature_mask
         return candidate
 
-    def _get_metadata_for_step(self, *, step_idx, step_params, all_params):
-        if self._feature_mask is not None and self.transform_input and step_params:
-            step_params = {
-                method: {
-                    name: (
-                        _select_metadata_columns(value, self._feature_mask)
-                        if name in self.transform_input
-                        else value
-                    )
-                    for name, value in requested.items()
-                }
-                for method, requested in step_params.items()
-            }
-        return super()._get_metadata_for_step(
-            step_idx=step_idx, step_params=step_params, all_params=all_params
-        )
+    def _check_method_params(self, method, props, **kwargs):
+        routed = super()._check_method_params(method, props, **kwargs)
+        if (props or kwargs) and self._feature_mask is not None and self.transform_input:
+            # fit_predict can pass the final step its routed metadata directly.
+            # Project each recipient's declared matrices before any preprocessing.
+            for methods in routed.values():
+                for requested in methods.values():
+                    for name in self.transform_input:
+                        if name in requested:
+                            requested[name] = _select_metadata_columns(
+                                requested[name], self._feature_mask
+                            )
+        return routed
 
 
 def _check_object_infinity(X):
@@ -774,6 +771,13 @@ def _split_accepts_groups(split):
     return True
 
 
+def _split_groups_undeclared(request):
+    if not isinstance(request, MetadataRequest):
+        return False
+    requests = request.split.requests
+    return "groups" not in requests and "groups" not in requests.values()
+
+
 def _custom_split_accepts_groups(cv):
     if _split_accepts_groups(getattr(cv, "split", None)) is False:
         return False
@@ -784,6 +788,26 @@ def _custom_split_accepts_groups(cv):
         getattr(getattr(cv, name, None), "__func__", None) is not getattr(native, name, None)
         for name in ("split", "_iter_test_indices", "_iter_test_masks", "_iter_indices")
     )
+
+
+def _training_metadata_names(request, method):
+    # Follow the explicit route for a combined method. Newer sklearn routers
+    # also advertise plain fit keys for fit_predict, even when a nested router
+    # deliberately sends them only to candidate fits. Keep unset keys so sklearn
+    # still diagnoses a recipient that did not choose whether to accept one.
+    if isinstance(request, MetadataRouter):
+        return {
+            key
+            for _, child in request
+            for caller, callee in child.mapping
+            if caller == method
+            for key in _training_metadata_names(child.router, callee)
+        }
+    return {
+        name if alias in (None, True, WARN) else alias
+        for name, alias in getattr(request, method).requests.items()
+        if alias is not False
+    }
 
 
 def _exclude_owned_metadata(request, method, key, *, exclude_score_aliases=False):
@@ -1232,19 +1256,17 @@ class _FinalSelectionMixin:
             splitter=request, method_mapping=MethodMapping().add(caller="fit", callee="split")
         )
         routed = router.route_params(caller="fit", params=params).splitter.split
-        if groups is not None and isinstance(request, MetadataRequest):
-            split_requests = request.split.requests
-            if "groups" not in split_requests and "groups" not in split_requests.values():
-                if _custom_split_accepts_groups(cv):
-                    routed["groups"] = groups
-                elif (
-                    _split_accepts_groups(getattr(cv, "split", None)) is False
-                    and _split_accepts_groups(getattr(other_cv, "split", None)) is not True
-                    and not self.get_metadata_routing().consumes("fit", ["groups"])
-                ):
-                    # Keep an unsupported direct groups argument visible to the
-                    # caller when no active component can use it.
-                    routed["groups"] = groups
+        if groups is not None and _split_groups_undeclared(request):
+            if _custom_split_accepts_groups(cv):
+                routed["groups"] = groups
+            elif (
+                _split_accepts_groups(getattr(cv, "split", None)) is False
+                and _split_accepts_groups(getattr(other_cv, "split", None)) is not True
+                and not self.get_metadata_routing().consumes("fit", ["groups"])
+            ):
+                # Keep an unsupported direct groups argument visible to the
+                # caller when no active component can use it.
+                routed["groups"] = groups
         return routed
 
     def _ensemble_cv_mask(self):
@@ -1410,11 +1432,92 @@ class _FinalSelectionMixin:
         if request.fit.requests.get("groups") == WARN:
             if self.refit and self.final_selection:
                 splitters += (self.final_selection_cv,)
-            requested = any(
-                get_routing_for_object(cv).consumes("split", ("groups",)) for cv in splitters
-            )
+            requested = False
+            for cv in splitters:
+                route = get_routing_for_object(cv)
+                if route.consumes("split", ("groups",)) or (
+                    _split_groups_undeclared(route) and _custom_split_accepts_groups(cv)
+                ):
+                    requested = True
+                    break
             request.fit.add_request(param="groups", alias=requested)
         return request
+
+    @available_if(_search_estimator_has("fit_predict"))
+    @_with_sklearn_fit_callbacks
+    def fit_predict(self, X, y=None, callbacks=None, groups=None, **params):
+        """Search and return the winning estimator's predictions on its training data."""
+        return self._fit_and_respond("fit_predict", X, y, callbacks, groups, params)
+
+    def _fit_and_respond(self, method, X, y, callbacks, groups, params):
+        fit_params = params
+        if _routing_enabled() and (params or groups is not None):
+            router = self.get_metadata_routing()
+            if params:
+                fit_params = process_routing(router, method, **params).candidate_cv.fit
+            if (
+                groups is not None
+                and not self._group_metadata_request(self.cv).fit.requests.get("groups")
+                and not router.consumes("fit", ["groups"])
+                and router.consumes(method, ["groups"])
+            ):
+                # Only the winner's combined training method requested the groups.
+                params = {**params, "groups": groups}
+                groups = None
+        return self._fit_search(
+            X, y, callbacks, groups, fit_params, method=method, winner_params=params
+        )
+
+    @staticmethod
+    def _add_training_winner(router, estimator, methods):
+        mapping = MethodMapping()
+        for method in methods:
+            if method == "fit_transform" and not callable(getattr(estimator, method, None)):
+                mapping.add(caller=method, callee="fit").add(caller=method, callee="transform")
+            else:
+                mapping.add(caller=method, callee=method)
+        return router.add(winner=estimator, method_mapping=mapping)
+
+    def _fit_winner_response(self, method, estimator, X, targets, params):
+        if _routing_enabled() and (params or self.groups_ is not None):
+            router = self._add_training_winner(
+                MetadataRouter(owner=type(self).__name__), estimator, (method,)
+            )
+            # CV-only metadata was consumed during evaluation. Validate the
+            # remaining keys against the actual winner, which can differ from the template.
+            winner_only = {
+                key: value for key, value in params.items() if key not in self._fit_params
+            }
+            router.validate_metadata(method=method, params=winner_only)
+            if self.groups_ is not None and self._route_candidate_groups:
+                params = {**params, "groups": self.groups_}
+            requested = _training_metadata_names(router, method)
+            params = {
+                key: value
+                for key, value in params.items()
+                if key in requested or key in winner_only
+            }
+            routed = router.route_params(caller=method, params=params).winner
+        else:
+            routed = {method: params, "fit": params, "transform": {}}
+        if method == "fit_transform" and not callable(getattr(estimator, method, None)):
+            estimator.fit(X, *targets, **routed["fit"])
+            return estimator.transform(X, **routed["transform"])
+        return getattr(estimator, method)(X, *targets, **routed[method])
+
+    def _add_training_routing(self, router, methods):
+        methods = [method for method in methods if hasattr(self, method)]
+        if methods:
+            # Candidates always use ordinary fit and score, even when the final
+            # full-data refit requests training-specific predictions or transforms.
+            mapping = MethodMapping()
+            for method in methods:
+                mapping.add(caller=method, callee="fit")
+            router = get_routing_for_object(router).add(candidate_cv=router, method_mapping=mapping)
+            self._add_training_winner(
+                router, getattr(self, "best_estimator_", self.estimator), methods
+            )
+        return router
 
     def _fit_metadata_router(self, estimator, scorer):
         if isinstance(scorer, dict):
@@ -2796,31 +2899,6 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         """Search and return the refitted transformer's training representation."""
         return self._fit_and_respond("fit_transform", X, y, callbacks, groups, params)
 
-    @available_if(_search_estimator_has("fit_predict"))
-    @_with_sklearn_fit_callbacks
-    def fit_predict(self, X, y=None, callbacks=None, groups=None, **params):
-        """Search and return the winning estimator's predictions on its training data."""
-        return self._fit_and_respond("fit_predict", X, y, callbacks, groups, params)
-
-    def _fit_and_respond(self, method, X, y, callbacks, groups, params):
-        fit_params = params
-        if _routing_enabled() and (params or groups is not None):
-            router = self.get_metadata_routing()
-            if params:
-                fit_params = process_routing(router, method, **params).candidate_cv.fit
-            if (
-                groups is not None
-                and not self._group_metadata_request(self.cv).fit.requests.get("groups")
-                and not router.consumes("fit", ["groups"])
-                and router.consumes(method, ["groups"])
-            ):
-                # Only the winner's combined training method requested the groups.
-                params = {**params, "groups": groups}
-                groups = None
-        return self._fit_search(
-            X, y, callbacks, groups, fit_params, method=method, winner_params=params
-        )
-
     def _fit_search(self, X, y, callbacks, groups, fit_params, *, method="fit", winner_params=None):
         self._clear_fit_details()
         _check_required_target(self.estimator, y)
@@ -2950,7 +3028,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
                         best_estimator.fit(self.X_, *targets, **refit_params)
                     else:
                         response = self._fit_winner_response(
-                            method, best_estimator, targets, winner_params
+                            method, best_estimator, self.X_, targets, winner_params
                         )
                 self.best_estimator_ = self.estimator_ = best_estimator
         else:
@@ -3037,37 +3115,6 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             scorer=scorer, method_mapping=MethodMapping().add(caller="score", callee="score")
         )
 
-    @staticmethod
-    def _add_training_winner(router, estimator, methods):
-        mapping = MethodMapping()
-        for method in methods:
-            if method == "fit_transform" and not callable(getattr(estimator, method, None)):
-                mapping.add(caller=method, callee="fit").add(caller=method, callee="transform")
-            else:
-                mapping.add(caller=method, callee=method)
-        return router.add(winner=estimator, method_mapping=mapping)
-
-    def _fit_winner_response(self, method, estimator, targets, params):
-        if _routing_enabled() and (params or self.groups_ is not None):
-            router = self._add_training_winner(
-                MetadataRouter(owner=type(self).__name__), estimator, (method,)
-            )
-            # CV-only metadata was consumed during evaluation. Validate the
-            # remaining keys against the actual winner, which can differ from the template.
-            winner_only = {
-                key: value for key, value in params.items() if key not in self._fit_params
-            }
-            router.validate_metadata(method=method, params=winner_only)
-            if self.groups_ is not None and self._route_candidate_groups:
-                params = {**params, "groups": self.groups_}
-            routed = router.route_params(caller=method, params=params).winner
-        else:
-            routed = {method: params, "fit": params, "transform": {}}
-        if method == "fit_transform" and not callable(getattr(estimator, method, None)):
-            estimator.fit(self.X_, *targets, **routed["fit"])
-            return estimator.transform(self.X_, **routed["transform"])
-        return getattr(estimator, method)(self.X_, *targets, **routed[method])
-
     def get_metadata_routing(self):
         """Expose fit, scoring and prediction requests to parent estimators."""
         # BaseSearchCV already advertises the search splitter's requests.
@@ -3097,17 +3144,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             # request from cv would also claim the outer splitter's groups.
             router.add(splitter=None, method_mapping=MethodMapping())
         self._add_split_metadata(router)
-        methods = [method for method in ("fit_transform", "fit_predict") if hasattr(self, method)]
-        if methods:
-            # Candidates always use ordinary fit and score, even when the final
-            # full-data refit requests training-specific predictions or transforms.
-            mapping = MethodMapping()
-            for method in methods:
-                mapping.add(caller=method, callee="fit")
-            router = get_routing_for_object(router).add(candidate_cv=router, method_mapping=mapping)
-            self._add_training_winner(
-                router, getattr(self, "best_estimator_", self.estimator), methods
-            )
+        router = self._add_training_routing(router, ("fit_transform", "fit_predict"))
         return self._add_response_routing(router.add_self_request(request), transform=True)
 
     def _refitted_response(self, method, X, params, receiver="predictor"):
@@ -3822,21 +3859,20 @@ class GAFeatureSelectionCV(
             **self._constant_cv_scores(np.nan, self.n_splits_, self.return_train_score),
         }
 
-    def _has_feature_metadata(self):
+    def _has_feature_metadata(self, method, metadata):
         estimator = self.estimator
         if (
             type(estimator) is not Pipeline
             or not getattr(estimator, "transform_input", None)
             or not _routing_enabled()
-            or (not self._fit_params and self.groups_ is None)
+            or (not metadata and self.groups_ is None)
         ):
             return False
-        metadata = self._fit_params
         if self.groups_ is not None and getattr(self, "_route_candidate_groups", True):
             metadata = {**metadata, "groups": self.groups_}
         router = estimator.get_metadata_routing()
         matrices = {}
-        for name in router.consumes("fit", metadata):
+        for name in router.consumes(method, metadata):
             value = metadata[name]
             parts = value if isinstance(value, tuple) else (value,)
             if any(_metadata_feature_matrix(part, self.n_features) is not None for part in parts):
@@ -3844,7 +3880,7 @@ class GAFeatureSelectionCV(
         if not matrices:
             return False
         try:
-            routed = router.route_params(caller="fit", params=matrices)
+            routed = router.route_params(caller=method, params=matrices)
         except UnsetMetadataPassedError:
             # Native fold fitting applies error_score to a pipeline with an unset request.
             return False
@@ -4053,6 +4089,9 @@ class GAFeatureSelectionCV(
             refit applies the winning mask.
         """
 
+        return self._fit_search(X, y, callbacks, groups, fit_params)
+
+    def _fit_search(self, X, y, callbacks, groups, fit_params, *, method="fit", winner_params=None):
         self._clear_fit_details()
         _check_required_target(self.estimator, y)
 
@@ -4127,6 +4166,8 @@ class GAFeatureSelectionCV(
                 "Checkpoint uses a different preserve_dataframe setting. Use a new checkpoint path."
             )
         runtime = _restore_legacy_checkpoint(self, legacy_checkpoint)
+        if method != "fit" and not self.refit:
+            raise ValueError(f"{method} requires refitting the winning estimator")
         if legacy_checkpoint is not None:
             _check_feature_selection_input(self.estimator)
         restored_adapter_state = runtime.get("adapter_state")
@@ -4177,7 +4218,7 @@ class GAFeatureSelectionCV(
         self._set_search_scoring(checkpoint)
 
         self._set_search_splits(checkpoint, optimizer, runtime)
-        if self._has_feature_metadata():
+        if self._has_feature_metadata("fit", self._fit_params):
             self._mask_fit_metadata = True
 
         _restore_search_rngs(runtime.get("rng_state"))
@@ -4238,16 +4279,25 @@ class GAFeatureSelectionCV(
         with ExitStack() as refit_events:
             if self.refit:
                 best_estimator = clone(self.estimator)
-                _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
+                if method == "fit":
+                    _, refit_params = self._candidate_scoring_and_metadata(
+                        best_estimator, refit=True
+                    )
+                else:
+                    self._mask_fit_metadata = self._has_feature_metadata(method, winner_params)
                 targets = self._target_args(self.y_)
                 trainer = self._feature_estimator(best_estimator, best_features)
                 refit_events.enter_context(
-                    self._fit_callback_task("refit-with-best-params", trainer)
+                    self._fit_callback_task("refit-with-best-params", trainer, params=winner_params)
                 )
                 with self._measure_refit():
-                    trainer.fit(
-                        self._select_feature_columns(best_features), *targets, **refit_params
-                    )
+                    columns = self._select_feature_columns(best_features)
+                    if method == "fit":
+                        trainer.fit(columns, *targets, **refit_params)
+                    else:
+                        response = self._fit_winner_response(
+                            method, trainer, columns, targets, winner_params
+                        )
                 if trainer is not best_estimator:
                     # Return the original pipeline type with the fitted, possibly cached steps.
                     best_estimator.steps = trainer.steps
@@ -4262,7 +4312,7 @@ class GAFeatureSelectionCV(
                 and (_mixed_nullable_frame(self.X_) or _frame_rounds_integers(self.X_))
             ):
                 self._object_feature_values_ = True
-        return self
+        return self if method == "fit" else response
 
     def _more_tags(self):
         tags = {"allow_nan": _allows_nan(self.estimator)}
@@ -4303,10 +4353,11 @@ class GAFeatureSelectionCV(
         request = self._group_metadata_request(self.cv)
         if not self.refit:
             request.score.add_request(param="sample_weight", alias=False)
-        router = self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
+        router = self._fit_metadata_router(self.estimator, scorer)
         if self.refit:
             self._add_held_out_metric(router, getattr(self, "scorer_", scorer))
-        return self._add_response_routing(self._add_split_metadata(router))
+        router = self._add_training_routing(self._add_split_metadata(router), ("fit_predict",))
+        return self._add_response_routing(router.add_self_request(request))
 
     @property
     def _estimator_type(self):

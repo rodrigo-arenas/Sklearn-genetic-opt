@@ -156,6 +156,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `fit(X, y=None, callbacks=None, groups=None, **fit_params)` | Run the genetic feature selection |
 | `set_callbacks(*callbacks)` | Register [native scikit-learn fit observers](../guide/callbacks#observe-a-fit-with-scikit-learn-callbacks) on scikit-learn 1.9 or later. |
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked feature masks as a pandas DataFrame |
+| `fit_predict(X, y=None, **params)` | Select columns and return training labels in one final refit when the wrapped estimator supports `fit_predict`. |
 | `transform(X)` | Return `X` with only the selected features |
 | `inverse_transform(X)` | Restore the original feature count by inserting zeros in removed columns |
 | `get_support(indices=False)` | Return the mask or indices of selected features |
@@ -184,6 +185,11 @@ The selector applies one feature mask to `X` and evaluates it against all
 outputs using a scorer that returns one value per fold. With `cv=None` or an
 integer, multi-output regression and multilabel classification use `KFold`.
 See the [multi-output regression example](../examples/multi-output-feature-selection).
+
+For clustering, use `labels = selector.fit_predict(X_train)` to obtain the
+labels assigned with the winning feature mask. For a clusterer such as
+`DBSCAN`, supply a scorer that evaluates held-out rows. To retrieve the
+selected input columns, call `selector.transform(X_train)`.
 
 A `StackingClassifier` can receive a dense binary target matrix with one
 column per label. Choose base classifiers and a final classifier that accept
