@@ -49,6 +49,7 @@ from .. import (
 )
 from .. import genetic_search
 from ..callbacks import (
+    CVBudgetStopping,
     ThresholdStopping,
     DeltaThreshold,
     ConsecutiveStopping,
@@ -1418,6 +1419,84 @@ def test_column_transformer_imputes_nullable_columns_inside_selector_folds(refit
         np.testing.assert_array_equal(
             selector.predict(held_out), fitted.predict(held_out.iloc[:, mask])
         )
+
+
+def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branches():
+    from sklearn.compose import ColumnTransformer
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    frame = pd.DataFrame({"amount": np.arange(40), "notes": ["red book", "green tea"] * 20})
+    columns = ColumnTransformer(
+        [
+            ("words", CountVectorizer(), "notes"),
+            ("scale", StandardScaler(), pd.Index(["amount"], dtype=object)),
+        ],
+        sparse_threshold=0,
+    )
+
+    def count_outputs(estimator, X):
+        return estimator.transform(X).shape[1]
+
+    search = GAFeatureSelectionCV(
+        columns,
+        scoring=count_outputs,
+        preserve_dataframe="align_named_columns",
+        cv=2,
+        max_features=1,
+        population_size=8,
+        generations=0,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    ).fit(frame.iloc[:32])
+    masks = search.cv_results_["features"]
+    assert {tuple(mask) for mask in masks} == {(True, False), (False, True)}
+    for mask, score in zip(masks, search.cv_results_["mean_test_score"]):
+        assert score == (4 if mask[1] else 1)
+    fitted = search.best_estimator_
+    assert fitted.transformers[0][2] == "notes"
+    assert len(fitted.transformers[1][2]) == 0
+    np.testing.assert_array_equal(
+        fitted.transform(frame.iloc[32:, search.get_support()]),
+        CountVectorizer().fit(frame.notes.iloc[:32]).transform(frame.notes.iloc[32:]).toarray(),
+    )
+    assert list(columns.transformers[1][2]) == ["amount"]
+    assert columns.transformers[0][2] == "notes"
+
+
+@pytest.mark.parametrize(
+    "mode, names",
+    [
+        (True, ["amount", "length"]),
+        ("align_named_columns", ["amount", "typo"]),
+        ("align_named_columns", np.str_("amount")),
+        ("align_named_columns", [np.str_("amount")]),
+    ],
+)
+def test_fixed_column_errors_reach_the_search(mode, names):
+    from sklearn.compose import ColumnTransformer
+
+    X = pd.DataFrame({"amount": np.arange(24), "length": np.arange(24) + 2})
+    estimator = make_pipeline(
+        ColumnTransformer([("scale", StandardScaler(), names)], remainder="passthrough"),
+        DecisionTreeRegressor(random_state=17),
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        max_features=1,
+        preserve_dataframe=mode,
+        population_config=PopulationConfig(warm_start_masks=[[False, True]]),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        random_state=17,
+        error_score="raise",
+    )
+    with pytest.raises(ValueError, match="column"):
+        selector.fit(X, X["amount"], callbacks=CVBudgetStopping(1))
 
 
 def test_feature_selection_keeps_nan_validation_inside_the_pipeline():

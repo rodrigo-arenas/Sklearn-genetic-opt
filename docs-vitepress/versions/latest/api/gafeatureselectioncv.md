@@ -58,7 +58,7 @@ GAFeatureSelectionCV(
 | `objective_metric` | str or `None`, keyword-only | `None` | Search objective for multiple metrics with `refit=False` or callable `refit` |
 | `max_features` | int or `None` | `None` | Maximum number of selected columns per mask. By default all input columns are eligible; a nonempty subset is still required. |
 | `return_train_score` | bool | `False` | Include training-fold scores in `cv_results_`. |
-| `preserve_dataframe` | bool, keyword-only | `False` | Pass selected pandas columns with their names and dtypes to the wrapped estimator during search, finalist validation, refit and prediction. |
+| `preserve_dataframe` | bool or `"align_named_columns"`, keyword-only | `False` | Pass selected pandas columns with their names and dtypes to the wrapped estimator during search, finalist validation, refit and prediction. |
 | `ensemble_sample_weight` | bool, keyword-only | `False` | Advertise weighted fitting to ensembles when the template accepts the `sample_weight` keyword. Exclude zero-weight observations from candidate and finalist folds. |
 | `verbose` | bool | `True` | Print the generation log |
 | `keep_top_k` | int | `1` | Number of hall-of-fame individuals to keep across generations |
@@ -362,8 +362,42 @@ names, dtypes or row indices. Supply a pandas DataFrame at fit and prediction
 time. The selector validates its shape and column names, and the wrapped
 estimator validates the selected values. Use a callable column selector when
 preprocessing must adapt to the columns in each mask. A fixed list of
-required names can fail if a candidate drops one of those columns. See the
+required names can fail in this mode if a candidate drops one of them. See the
 [dtype-based preprocessing example](../examples/categorical-feature-selection#route-columns-by-dtype).
+
+Set `preserve_dataframe="align_named_columns"` to reuse a `ColumnTransformer`
+that assigns specific input names to each branch. For every mask, a branch
+receives its surviving columns in the declared order. A surviving scalar name
+still gives a one-dimensional input to a text vectorizer. A branch with no
+surviving columns is skipped. Misspelled names still raise scikit-learn's
+column-selection error. This applies to a `ColumnTransformer` used directly
+or as the first active step of a pipeline. Callable and positional selectors
+keep their usual scikit-learn behavior.
+
+```python
+from sklearn.compose import make_column_transformer
+from sklearn.datasets import load_iris
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import PolynomialFeatures
+
+from sklearn_genetic import GAFeatureSelectionCV
+
+X, y = load_iris(return_X_y=True, as_frame=True)
+prep = make_column_transformer(
+    (PolynomialFeatures(include_bias=False), ["petal length (cm)", "petal width (cm)"]),
+    remainder="passthrough",
+)
+search = GAFeatureSelectionCV(
+    make_pipeline(prep, LogisticRegression(max_iter=500)),
+    preserve_dataframe="align_named_columns",
+    population_size=6,
+    generations=2,
+    random_state=42,
+    cv=3,
+)
+search.fit(X, y)
+```
 
 For positional preprocessing, `ColumnTransformer` and `FeatureUnion` can also
 receive an array of selected values. A categorical code such as `"01"` reaches

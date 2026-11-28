@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection supports fixed named columns in an input `ColumnTransformer`
+  with `preserve_dataframe="align_named_columns"`. Each branch receives the
+  names selected by the candidate mask during validation and refit.
+
 - Feature selection now accepts `HalvingGridSearchCV` and
   `HalvingRandomSearchCV` with categorical or sparse preprocessing, multi-output
   regression targets and routed validation features.

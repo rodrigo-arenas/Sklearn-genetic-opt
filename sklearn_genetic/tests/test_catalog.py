@@ -111,7 +111,10 @@ def test_cloned_estimator_choices_resolve_nested_object_array_options(engine, ne
 @pytest.mark.parametrize(
     "engine", ["deap", pytest.param("scipy", marks=requires_scipy_backend), *BACKENDS]
 )
-def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(engine, tmp_path):
+@pytest.mark.parametrize("columns", ["dtype", "names"])
+def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(
+    engine, columns, tmp_path
+):
     import pandas as pd
     from sklearn.compose import make_column_selector, make_column_transformer
     from sklearn.model_selection import cross_val_score
@@ -137,6 +140,12 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
     )
     cv = StratifiedKFold(2, shuffle=True, random_state=31)
     finalist_cv = StratifiedKFold(3, shuffle=True, random_state=32)
+    reference_estimator = clone(estimator)
+    if columns == "names":
+        preprocessor.transformers = [
+            (name, transformer, np.asarray(select(train)))
+            for name, transformer, select in preprocessor.transformers
+        ]
     model = GAFeatureSelectionCV(
         estimator,
         cv=cv,
@@ -151,7 +160,7 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
         error_score="raise",
         random_state=31,
         verbose=False,
-    ).set_params(preserve_dataframe=True)
+    ).set_params(preserve_dataframe="align_named_columns" if columns == "names" else True)
     fitted = (
         clone(model)
         .set_output(transform="pandas")
@@ -161,15 +170,17 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
     assert fitted.fit_counts_["search_cv_calls"] == 4
     assert fitted.fit_counts_["finalist_cv_calls"] == 2
     for index, mask in enumerate(fitted.cv_results_["features"]):
-        expected = cross_val_score(estimator, train.iloc[:, mask], y_train, cv=cv)
+        expected = cross_val_score(reference_estimator, train.iloc[:, mask], y_train, cv=cv)
         actual = [fitted.cv_results_[f"split{fold}_test_score"][index] for fold in range(2)]
         np.testing.assert_array_equal(actual, expected)
     for row in fitted.final_selection_results_["candidates"]:
         mask = np.asarray(row["params"]["features"], dtype=bool)
-        expected = cross_val_score(estimator, train.iloc[:, mask], y_train, cv=finalist_cv)
+        expected = cross_val_score(
+            reference_estimator, train.iloc[:, mask], y_train, cv=finalist_cv
+        )
         np.testing.assert_array_equal(row["cv_scores"], expected)
     selected = fitted.get_support()
-    reference = clone(estimator).fit(train.iloc[:, selected], y_train)
+    reference = clone(reference_estimator).fit(train.iloc[:, selected], y_train)
     np.testing.assert_array_equal(fitted.predict(test), reference.predict(test.iloc[:, selected]))
     assert fitted.score(test, y_test) == reference.score(test.iloc[:, selected], y_test)
     pd.testing.assert_frame_equal(fitted.transform(test), test.iloc[:, selected])
@@ -268,6 +279,10 @@ def test_feature_dataframe_checkpoint_retains_input_mode(engine, tmp_path):
     )
     with pytest.raises(ValueError, match="Checkpoint .*data"):
         clone(model).set_params(preserve_dataframe=False).fit(X, y, callbacks=checkpoint)
+    with pytest.raises(ValueError, match="preserve_dataframe|search configuration"):
+        clone(model).set_params(preserve_dataframe="align_named_columns").fit(
+            X, y, callbacks=checkpoint
+        )
     for changed in (X.astype("Float64"), X.iloc[:, ::-1]):
         with pytest.raises(ValueError, match="Checkpoint .*data"):
             clone(model).fit(changed, y, callbacks=checkpoint)

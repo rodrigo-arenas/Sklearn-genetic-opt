@@ -1009,9 +1009,55 @@ class _BoostingSelectionInput(_SelectionInput):
     native_array = True
 
 
+def _retained_column_names(columns, omitted):
+    # sklearn checks exact scalar types in Python sequences, but uses dtype for arrays.
+    if type(columns) is str:
+        return [] if columns in omitted else columns
+    if isinstance(columns, (list, tuple)):
+        if all(type(name) is str for name in columns):
+            kept = [name for name in columns if name not in omitted]
+            if len(kept) != len(columns):
+                return kept
+    elif isinstance(columns, (np.ndarray, pd.Index, pd.Series)) and columns.ndim == 1:
+        if all(isinstance(name, str) for name in columns):
+            keep = [name not in omitted for name in columns]
+            if not all(keep):
+                return columns[keep]
+    return columns
+
+
+def _project_named_columns(estimator, names, mask):
+    """Adapt fixed names only where the estimator consumes the original DataFrame."""
+    if type(estimator) is Pipeline and _has_named_steps(estimator.steps):
+        for index, (name, step) in enumerate(estimator.steps):
+            if step is None or (isinstance(step, str) and step == "passthrough"):
+                continue
+            projected = _project_named_columns(step, names, mask)
+            if projected is not step:
+                estimator = copy(estimator)
+                estimator.steps = list(estimator.steps)
+                estimator.steps[index] = (name, projected)
+            break
+    elif type(estimator) is ColumnTransformer and isinstance(estimator.transformers, (list, tuple)):
+        omitted = set(names[~mask]).difference(names[mask])
+        branches = []
+        changed = False
+        for branch in estimator.transformers:
+            if not isinstance(branch, (tuple, list)) or len(branch) != 3:
+                return estimator
+            name, transformer, columns = branch
+            kept = _retained_column_names(columns, omitted)
+            changed |= kept is not columns
+            branches.append((name, transformer, kept))
+        if changed:
+            estimator = copy(estimator)
+            estimator.transformers = branches
+    return estimator
+
+
 def _check_feature_dataframe(X):
     if not isinstance(X, pd.DataFrame):
-        raise TypeError("preserve_dataframe=True requires X to be a pandas DataFrame")
+        raise TypeError("preserve_dataframe requires X to be a pandas DataFrame")
     if not all(X.shape):
         raise ValueError("X must contain at least one sample and one feature")
 
@@ -3963,10 +4009,13 @@ class GAFeatureSelectionCV(
         with ``refit=False`` or callable ``refit``. With a named ``refit``,
         either omit this option or use the same scorer name.
 
-    preserve_dataframe : bool, default=False
+    preserve_dataframe : bool or 'align_named_columns', default=False
         Pass selected pandas DataFrame columns, including their names and
         dtypes, to the wrapped estimator during validation, refit and
-        prediction. This setting requires a DataFrame for these operations.
+        prediction. Both enabled modes require a DataFrame. With True,
+        fixed column names are required. With 'align_named_columns', an input
+        ColumnTransformer selects the surviving names from each fixed scalar
+        or list of names, including when it opens a Pipeline.
         Use ``set_output`` to control the container returned by ``transform``.
 
     ensemble_sample_weight : bool, default=False
@@ -4443,9 +4492,15 @@ class GAFeatureSelectionCV(
         return False
 
     def _feature_estimator(self, estimator, mask):
-        if not getattr(self, "_mask_fit_metadata", False) or mask.all():
+        align_names = self.preserve_dataframe == "align_named_columns"
+        mask_metadata = getattr(self, "_mask_fit_metadata", False)
+        if not (align_names or mask_metadata) or mask.all():
             return estimator
-        return _masked_metadata_estimator(estimator, mask)
+        if align_names:
+            estimator = _project_named_columns(estimator, self.X_.columns, mask)
+        if mask_metadata:
+            estimator = _masked_metadata_estimator(estimator, mask)
+        return estimator
 
     def _select_feature_columns(self, mask):
         if self.preserve_dataframe:
@@ -4644,8 +4699,10 @@ class GAFeatureSelectionCV(
 
         _check_feature_selection_input(self.estimator)
         preserve_frame = self.preserve_dataframe
-        if not isinstance(preserve_frame, (bool, np.bool_)):
-            raise ValueError("preserve_dataframe must be a boolean")
+        if not isinstance(preserve_frame, (bool, np.bool_)) and not (
+            isinstance(preserve_frame, str) and preserve_frame == "align_named_columns"
+        ):
+            raise ValueError("preserve_dataframe must be a boolean or 'align_named_columns'")
         if preserve_frame:
             _check_feature_dataframe(X)
         _check_feature_names(self, X, reset=True)
