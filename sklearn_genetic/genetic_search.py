@@ -1080,14 +1080,21 @@ class _FinalSelectionMixin:
             params = process_routing(router, "fit", **params).estimator.fit
         return scorer, params
 
-    def _add_predict_routing(self, router):
-        if self.refit:
-            predictor = getattr(self, "best_estimator_", self.estimator)
+    def _add_response_routing(self, router, *, transform=False):
+        if not self.refit:
+            return router
+        estimator = getattr(self, "best_estimator_", self.estimator)
+        routes = {
+            "predictor": ("predict", "predict_proba", "predict_log_proba", "decision_function")
+        }
+        if transform:
+            routes["transformer"] = ("transform", "inverse_transform")
+        for receiver, methods in routes.items():
             mapping = MethodMapping()
-            for method in ("predict", "predict_proba", "predict_log_proba", "decision_function"):
-                if callable(getattr(predictor, method, None)):
+            for method in methods:
+                if callable(getattr(estimator, method, None)):
                     mapping.add(caller=method, callee=method)
-            router.add(predictor=predictor, method_mapping=mapping)
+            router.add(method_mapping=mapping, **{receiver: estimator})
         return router
 
     def _call_refitted_estimator(self, method, receiver, X, params):
@@ -2652,12 +2659,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
                 method_mapping=MethodMapping().add(caller="fit_transform", callee="fit"),
             )
             self._add_fit_transform_winner(router, self.estimator)
-        if hasattr(self, "transform"):
-            router.add(
-                transformer=getattr(self, "best_estimator_", self.estimator),
-                method_mapping=MethodMapping().add(caller="transform", callee="transform"),
-            )
-        return self._add_predict_routing(router.add_self_request(request))
+        return self._add_response_routing(router.add_self_request(request), transform=True)
 
     def _refitted_response(self, method, X, params, receiver="predictor"):
         if not params:
@@ -2689,6 +2691,23 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
     def transform(self, X, **params):
         """Transform new rows with the refitted estimator and its transformation parameters."""
         return self._refitted_response("transform", X, params, receiver="transformer")
+
+    if "Xt" in inspect.signature(BaseSearchCV.inverse_transform).parameters:
+        # scikit-learn 1.5 and 1.6 accept the deprecated second positional argument.
+        @available_if(_search_estimator_has("inverse_transform"))
+        def inverse_transform(self, X=None, Xt=None, **params):
+            """Reconstruct inputs with the refitted estimator."""
+            from sklearn.utils.deprecation import _deprecate_Xt_in_inverse_transform
+
+            X = _deprecate_Xt_in_inverse_transform(X, Xt)
+            return self._refitted_response("inverse_transform", X, params, receiver="transformer")
+
+    else:
+
+        @available_if(_search_estimator_has("inverse_transform"))
+        def inverse_transform(self, X, **params):
+            """Reconstruct inputs with the refitted estimator."""
+            return self._refitted_response("inverse_transform", X, params, receiver="transformer")
 
     def score(self, X, y=None, **params):
         """Score the refitted estimator using the selected metric."""
@@ -3754,7 +3773,7 @@ class GAFeatureSelectionCV(
         if not self.refit:
             request.score.add_request(param="sample_weight", alias=False)
         router = self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
-        return self._add_predict_routing(self._add_split_metadata(router))
+        return self._add_response_routing(self._add_split_metadata(router))
 
     @property
     def _estimator_type(self):

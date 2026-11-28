@@ -2419,7 +2419,8 @@ def test_fit_transform_routes_cv_and_training_metadata(combined_method, column_b
 
 
 @pytest.mark.parametrize("routing", [False, True])
-def test_search_forwards_copy_to_the_refitted_scaler(routing):
+@pytest.mark.parametrize("method", ["transform", "inverse_transform"])
+def test_search_forwards_copy_to_the_refitted_scaler(routing, method):
     from sklearn import config_context
 
     X = np.arange(24, dtype=float).reshape(-1, 2)
@@ -2427,8 +2428,9 @@ def test_search_forwards_copy_to_the_refitted_scaler(routing):
         estimator = StandardScaler()
         grid = {"with_mean": Categorical([True])}
         if routing:
-            estimator = make_pipeline(estimator.set_transform_request(copy="template_copy"))
-            winner = StandardScaler().set_transform_request(copy="winner_copy")
+            request = f"set_{method}_request"
+            estimator = make_pipeline(getattr(estimator, request)(copy="template_copy"))
+            winner = getattr(StandardScaler(), request)(copy="winner_copy")
             grid = {"standardscaler": Categorical([winner])}
         search = _small_search(
             GASearchCV, estimator, param_grid=grid, cv=2, scoring=lambda fitted, X: len(X)
@@ -2436,13 +2438,60 @@ def test_search_forwards_copy_to_the_refitted_scaler(routing):
         transformer = make_pipeline(search) if routing else search
         transformer.fit(X)
         held_out = np.arange(30, 36, dtype=float).reshape(-1, 2)
-        expected = StandardScaler().fit(X).transform(held_out)
-        result = transformer.transform(held_out, **{"winner_copy" if routing else "copy": False})
+        expected = getattr(StandardScaler().fit(X), method)(held_out)
+        transform = getattr(transformer, method)
+        result = transform(held_out, **{"winner_copy" if routing else "copy": False})
         np.testing.assert_allclose(result, expected)
         assert np.shares_memory(result, held_out)
         if routing:
             with pytest.raises(TypeError, match="template_copy"):
-                transformer.transform(held_out, template_copy=True)
+                transform(held_out, template_copy=True)
+
+
+def test_pipeline_inverse_transform_availability_follows_the_winner():
+    from sklearn.preprocessing import Normalizer
+
+    search = _small_search(
+        GASearchCV,
+        make_pipeline(StandardScaler()),
+        cv=2,
+        param_grid={"standardscaler": Categorical([Normalizer()])},
+        scoring=lambda fitted, X: len(X),
+    )
+    pipeline = make_pipeline(search)
+    assert hasattr(pipeline, "inverse_transform")
+    pipeline.fit(np.arange(24, dtype=float).reshape(-1, 2))
+    assert not hasattr(pipeline, "inverse_transform")
+
+
+def test_inverse_transform_preserves_the_installed_sklearn_Xt_contract():
+    import inspect
+    from sklearn import config_context
+    from sklearn.model_selection import GridSearchCV
+
+    X = np.arange(24, dtype=float).reshape(-1, 2)
+    legacy = "Xt" in inspect.signature(GridSearchCV.inverse_transform).parameters
+    with config_context(enable_metadata_routing=True):
+        scaler = StandardScaler().set_inverse_transform_request(
+            copy="copy_rows" if legacy else "Xt"
+        )
+        search = _small_search(
+            GASearchCV,
+            scaler,
+            param_grid={"with_mean": Categorical([True])},
+            cv=2,
+            scoring=lambda fitted, X: len(X),
+        ).fit(X)
+        values = search.transform(X)
+        if legacy:
+            with pytest.warns(FutureWarning, match="Xt"):
+                result = search.inverse_transform(Xt=values, copy_rows=False)
+            with pytest.raises(TypeError, match="both X and Xt"):
+                search.inverse_transform(values, values, copy_rows=False)
+        else:
+            result = search.inverse_transform(values, Xt=False)
+        np.testing.assert_allclose(result, X, atol=1e-12)
+        assert np.shares_memory(result, values)
 
 
 @pytest.mark.parametrize("winner_requests_groups", [True, False])

@@ -14,9 +14,9 @@ for upgrade guidance and links to the API examples.
   and `decision_function`. With metadata routing enabled, a classifier pipeline
   inside either search can receive preprocessing metadata for held-out rows.
 
-- `GASearchCV.transform` forwards transformation parameters to the fitted winner.
+- `GASearchCV.transform` and `inverse_transform` forward their parameters to the fitted winner.
   For example, a searched `StandardScaler` can receive its `copy` option when
-  transforming new samples in a pipeline.
+  transforming new samples in a pipeline or restoring their original scale.
 
 - A pipeline ending in `GAFeatureSelectionCV(refit=False)` now exposes the
   selector's transformation methods and leaves prediction and scoring to a
