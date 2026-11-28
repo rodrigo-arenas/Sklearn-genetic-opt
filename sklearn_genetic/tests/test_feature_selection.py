@@ -945,8 +945,19 @@ def test_random_preprocessing_distribution_accepts_numeric_object_rows():
     )
 
 
-@pytest.mark.parametrize("columns, bagged", [(1, False), (2, False), (2, True)])
-def test_feature_selection_preserves_transformed_target_dimensions(columns, bagged):
+@pytest.mark.parametrize(
+    "columns, wrapper",
+    [
+        (1, None),
+        (2, None),
+        (2, "bagging"),
+        (1, "grid"),
+        (2, "grid"),
+        (2, "randomized"),
+        (2, "genetic"),
+    ],
+)
+def test_feature_selection_preserves_transformed_target_dimensions(columns, wrapper):
     from sklearn.compose import TransformedTargetRegressor
     from sklearn.decomposition import PCA
     from sklearn.ensemble import BaggingRegressor
@@ -957,8 +968,35 @@ def test_feature_selection_preserves_transformed_target_dimensions(columns, bagg
     target_model = TransformedTargetRegressor(
         regressor=SVR(kernel="linear"), transformer=PCA(n_components=1)
     )
-    if bagged:
+    if wrapper == "bagging":
         target_model = BaggingRegressor(target_model, n_estimators=3, random_state=11)
+    elif wrapper == "grid":
+        target_model = GridSearchCV(
+            target_model, {"regressor__C": [1, 2]}, cv=2, error_score="raise"
+        )
+    elif wrapper == "randomized":
+        from sklearn.model_selection import RandomizedSearchCV
+
+        target_model = RandomizedSearchCV(
+            target_model,
+            {"regressor__C": [1, 2]},
+            n_iter=2,
+            random_state=11,
+            cv=2,
+            error_score="raise",
+        )
+    elif wrapper == "genetic":
+        target_model = GASearchCV(
+            target_model,
+            param_grid={"regressor__C": Integer(1, 2)},
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            cv=2,
+            verbose=False,
+            error_score="raise",
+        )
     estimator = make_pipeline("passthrough", target_model)
     train, test = train_test_split(np.arange(len(y)), random_state=11)
     selector = GAFeatureSelectionCV(
@@ -972,7 +1010,7 @@ def test_feature_selection_preserves_transformed_target_dimensions(columns, bagg
         verbose=False,
         error_score="raise",
     ).fit(X[train], y[train])
-    if bagged:
+    if wrapper is not None:
         for row, mask in enumerate(selector.cv_results_["features"]):
             expected = cross_val_score(
                 estimator, X[train][:, mask], y[train], cv=2, error_score="raise"

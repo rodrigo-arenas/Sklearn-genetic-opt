@@ -11,7 +11,8 @@ for upgrade guidance and links to the API examples.
   when `set_params` changes the estimator for the next fit.
 
 - Feature selection supports encoders and imputers configured by a nested
-  grid, randomized or genetic hyperparameter search.
+  grid, randomized or genetic hyperparameter search. Each inner search also
+  receives the original number of target columns.
 
 - Genetic feature selection preserves categories and sparse missing entries for
   preprocessing inside bagging classifiers and regressors. Bagging regressors

@@ -235,7 +235,9 @@ estimator to tune preprocessing on each candidate feature subset. For example,
 replaces a `"passthrough"` step named `prep` and tunes the logistic regression
 step named `model`. Each imputer learns from its inner training fold. For
 named columns, use `preserve_dataframe=True` with column selectors that adapt
-to the feature subset.
+to the feature subset. Inner searches also receive the original number of
+target columns, including a single column shaped `(n_samples, 1)`. This lets
+a target transformer or multi-output scorer use the same shape in every fold.
 
 Encoders can distinguish category codes such as `"01"` and `"1"`. In a fixed
 numeric pipeline, fitting on an object array of integer IDs preserves values

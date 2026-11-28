@@ -246,6 +246,9 @@ class _SparseTargetRows:
 
 def _feature_target_format(estimator, y):
     estimator = _feature_target_estimator(estimator)
+    if type(estimator) in _FEATURE_SEARCHES:
+        # Each inner candidate and scorer receives its fold of the original target matrix.
+        return True, True
     if type(estimator) is BaggingRegressor:
         # Bagging flattens a single target column but forwards multiple columns to each regressor.
         return True, False
