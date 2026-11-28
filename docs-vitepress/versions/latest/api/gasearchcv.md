@@ -94,6 +94,12 @@ candidate log contains repeated cache hits. Among candidates with the same
 search rank, the shortlist promotes distinct configurations in evaluation
 order.
 
+You can pass a search to scikit-learn's `RFE` or `SelectFromModel`.
+For a decision tree, set `importance_getter="best_estimator_.feature_importances_"`.
+These selectors accept missing values when the search wraps a compatible tree
+or tunes a pipeline that imputes its inputs. Pipeline importances must
+correspond to the original columns used by the outer selector.
+
 ## Attributes After `fit`
 
 | Attribute | Description |

@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from copy import copy, deepcopy
 from functools import wraps
@@ -27,12 +27,14 @@ from sklearn.ensemble import (
     VotingClassifier,
     VotingRegressor,
 )
+from sklearn.impute import KNNImputer, SimpleImputer
 from sklearn.model_selection import (
     FixedThresholdClassifier,
     GridSearchCV,
     GroupKFold,
     KFold,
     TunedThresholdClassifierCV,
+    ParameterGrid,
     PredefinedSplit,
     RandomizedSearchCV,
     StratifiedKFold,
@@ -44,6 +46,7 @@ from sklearn.multiclass import OneVsRestClassifier, OutputCodeClassifier
 from sklearn.multioutput import MultiOutputClassifier, MultiOutputRegressor
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import FunctionTransformer
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 try:
     from sklearn.base import is_outlier_detector
@@ -375,6 +378,21 @@ def _feature_choices(grid, name, default):
     return None
 
 
+def _function_transformer_options(step, grid):
+    """Return whether a configured step can be an identity or a validating/custom transform."""
+    funcs = _feature_choices(grid, "func", step.func)
+    checks = _feature_choices(grid, "validate", step.validate)
+    if funcs is None or checks is None:
+        return None
+    identity = any(func is None for func in funcs) and any(
+        isinstance(flag, (bool, np.bool_)) and not flag for flag in checks
+    )
+    other = any(func is not None for func in funcs) or any(
+        isinstance(flag, (bool, np.bool_)) and flag for flag in checks
+    )
+    return identity, other
+
+
 def _component_grid(grid, name):
     prefix = name + "__"
     return {key[len(prefix) :]: value for key, value in grid.items() if key.startswith(prefix)}
@@ -448,18 +466,12 @@ def _pipeline_candidate_support(estimator, grid, supports):
                         return True, False
                     bypass |= passthrough
                 elif type(choice) is FunctionTransformer:
-                    funcs = _feature_choices(nested, "func", choice.func)
-                    checks = _feature_choices(nested, "validate", choice.validate)
-                    if funcs is None or checks is None:
+                    options = _function_transformer_options(choice, nested)
+                    if options is None:
                         return True, False
-                    if any(func is None for func in funcs) and any(
-                        isinstance(flag, (bool, np.bool_)) and not flag for flag in checks
-                    ):
-                        bypass = True
-                    if (
-                        any(func is not None for func in funcs)
-                        or any(isinstance(flag, (bool, np.bool_)) and flag for flag in checks)
-                    ) and _candidate_feature_support(choice, nested, supports):
+                    identity, other = options
+                    bypass |= identity
+                    if other and _candidate_feature_support(choice, nested, supports):
                         return True, False
                 elif _candidate_feature_support(choice, nested, supports):
                     return True, False
@@ -528,6 +540,69 @@ def _search_feature_support(search, supports, *, concrete_only=False):
         if _candidate_feature_support(search.estimator, grid, supports):
             return True
     return False
+
+
+def _configured_nan_tag(estimator, grid, *names):
+    settings = {
+        name: _feature_choices(grid, name, getattr(estimator, name))
+        for name in names
+        if name in grid
+    }
+    if not settings:
+        return _allows_nan(estimator)
+    if any(choices is None for choices in settings.values()):
+        return False
+    return any(
+        _allows_nan(copy(estimator).set_params(**params)) for params in ParameterGrid(settings)
+    )
+
+
+def _search_allows_nan(estimator, grid, downstream=True):
+    """Whether a candidate can pass missing values through the complete pipeline."""
+    if estimator is None or isinstance(estimator, str):
+        return downstream and (estimator is None or estimator == "passthrough")
+    if type(estimator) is Pipeline:
+        layouts = _feature_choices(grid, "steps", estimator.steps)
+        if layouts is None:
+            return False
+        for steps in layouts:
+            if not _has_named_steps(steps):
+                continue
+            accepts = downstream
+            for name, step in reversed(steps):
+                choices = _feature_choices(grid, name, step)
+                nested = _component_grid(grid, name)
+                accepts = choices is not None and any(
+                    _search_allows_nan(choice, nested, accepts) for choice in choices
+                )
+            if accepts:
+                return True
+        return False
+    if type(estimator) is FunctionTransformer:
+        options = _function_transformer_options(estimator, grid)
+        return downstream and options is not None and options[0]
+    if not hasattr(estimator, "fit") or (
+        validate_data is not None and not hasattr(estimator, "__sklearn_tags__")
+    ):
+        return False
+    if type(estimator) in (SimpleImputer, KNNImputer):
+        return _configured_nan_tag(estimator, grid, "missing_values")
+    if isinstance(estimator, (DecisionTreeClassifier, DecisionTreeRegressor)):
+        return downstream and _configured_nan_tag(estimator, grid, "criterion", "splitter")
+    if not downstream or not _allows_nan(estimator):
+        return False
+    if type(estimator) in (StackingClassifier, StackingRegressor):
+        flags = _feature_choices(grid, "passthrough", estimator.passthrough)
+        if flags is None:
+            return False
+        if not any(isinstance(flag, (bool, np.bool_)) and not flag for flag in flags):
+            # With passthrough the final estimator also receives the original columns.
+            choices = _feature_choices(grid, "final_estimator", estimator.final_estimator)
+            nested = _component_grid(grid, "final_estimator")
+            return choices is not None and any(
+                choice is not None and _search_allows_nan(choice, nested) for choice in choices
+            )
+    return True
 
 
 def _feature_step_allows_nan(estimator, *, in_union=False):
@@ -3451,6 +3526,24 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         return router.add(
             scorer=scorer, method_mapping=MethodMapping().add(caller="score", callee="score")
         )
+
+    def _allows_missing_input(self):
+        grid = self.param_grid
+        if not isinstance(grid, Mapping) or not all(isinstance(name, str) for name in grid):
+            grid = {}
+        return _search_allows_nan(self.estimator, grid)
+
+    if validate_data is None:
+
+        def _more_tags(self):
+            tags = super()._more_tags()
+            tags["allow_nan"] = self._allows_missing_input()
+            return tags
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        tags.input_tags.allow_nan = self._allows_missing_input()
+        return tags
 
     def get_metadata_routing(self):
         """Expose fit, scoring and prediction requests to parent estimators."""

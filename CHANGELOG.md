@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Scikit-learn's `RFE` and `SelectFromModel` can use `GASearchCV` on data with
+  missing values when its estimator accepts them or its pipeline imputes them.
+
 - Both estimators expose generation history, candidate records and scoring
   metadata as fitted attributes (`history_`, `logbook_`, `hof_`, `metrics_list_`
   and `refit_metric_`). Existing callbacks can use the same results through

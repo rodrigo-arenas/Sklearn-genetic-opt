@@ -4,8 +4,10 @@ import pytest
 from deap import tools
 from sklearn.base import clone
 from sklearn.datasets import load_digits, load_diabetes
-from sklearn.ensemble import IsolationForest
-from sklearn.linear_model import SGDClassifier
+from sklearn.ensemble import IsolationForest, StackingRegressor
+from sklearn.feature_selection import RFE, SelectFromModel
+from sklearn.impute import KNNImputer, SimpleImputer
+from sklearn.linear_model import Ridge, SGDClassifier
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.model_selection import (
     BaseCrossValidator,
@@ -14,8 +16,8 @@ from sklearn.model_selection import (
     cross_val_score,
     train_test_split,
 )
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.utils.validation import check_is_fitted
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
@@ -92,6 +94,103 @@ def test_fitted_searches_follow_sklearn_runtime_attribute_contract(search_type):
     params = {"param_grid": {"max_depth": Integer(1, 3)}} if search_type is GASearchCV else {}
     search = _small_search(search_type, DecisionTreeClassifier(random_state=17), cv=2, **params)
     check_dont_overwrite_parameters(search_type.__name__, search)
+
+
+@pytest.mark.parametrize("selector_type", [RFE, SelectFromModel])
+@pytest.mark.parametrize(
+    "steps, grid",
+    [
+        (None, {"max_depth": Integer(1, 3)}),
+        ([("impute", SimpleImputer())], {"ridge__alpha": Integer(1, 3)}),
+        ([("impute", "passthrough")], {"impute": Categorical([KNNImputer()])}),
+        (
+            [
+                ("identity", FunctionTransformer(validate=True)),
+                ("impute", SimpleImputer(missing_values=0)),
+            ],
+            {
+                "identity__validate": Categorical([False]),
+                "impute__missing_values": Categorical([np.nan]),
+            },
+        ),
+    ],
+    ids=["tree", "imputed", "configured_imputer", "configured_identity"],
+)
+def test_sklearn_selectors_preserve_missing_features_with_search(selector_type, steps, grid):
+    features, target = load_diabetes(return_X_y=True)
+    held_out = features[60:63, :4].copy()
+    features = features[:60, :4].copy()
+    features[::5, 1] = np.nan
+    if steps is None:
+        estimator = DecisionTreeRegressor(random_state=17)
+        importance = "best_estimator_.feature_importances_"
+    else:
+        estimator = Pipeline([*steps, ("ridge", Ridge())])
+        importance = "best_estimator_.named_steps.ridge.coef_"
+    search = _small_search(GASearchCV, estimator, cv=2, param_grid=grid)
+    if selector_type is RFE:
+        selector = RFE(search, n_features_to_select=2, step=2, importance_getter=importance)
+    else:
+        selector = SelectFromModel(search, threshold="median", importance_getter=importance)
+    selector.fit(features, target[: len(features)])
+    held_out[0, :] = np.nan
+    np.testing.assert_array_equal(selector.transform(held_out), held_out[:, selector.get_support()])
+
+
+@pytest.mark.parametrize(
+    "estimator, grid, importance",
+    [
+        (
+            make_pipeline(StandardScaler(), Ridge()),
+            {"ridge__alpha": Integer(1, 3)},
+            "named_steps.ridge.coef_",
+        ),
+        (
+            StackingRegressor(
+                [("tree", DecisionTreeRegressor(random_state=17))], cv=2, passthrough=True
+            ),
+            {"final_estimator": Categorical([Ridge()])},
+            "named_estimators_.tree.feature_importances_",
+        ),
+    ],
+    ids=["scaler", "stack_passthrough"],
+)
+def test_outer_selector_rejects_nan_when_it_reaches_a_strict_estimator(estimator, grid, importance):
+    features, target = load_diabetes(return_X_y=True)
+    search = _small_search(GASearchCV, estimator, cv=2, param_grid=grid)
+    selector = SelectFromModel(search, importance_getter="best_estimator_." + importance)
+    selector.fit(features[:60], target[:60])
+    held_out = features[60:63].copy()
+    held_out[0, :] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        selector.transform(held_out)
+
+
+@pytest.mark.parametrize(
+    "original, candidate",
+    [("absolute_error", "squared_error"), ("squared_error", "absolute_error")],
+)
+def test_outer_selector_observes_configured_tree_missing_value_support(original, candidate):
+    features, target = load_diabetes(return_X_y=True)
+    held_out = features[60:63].copy()
+    held_out[0, :] = np.nan
+    tree = DecisionTreeRegressor(criterion=original, max_depth=2, random_state=17)
+    search = _small_search(
+        GASearchCV, tree, cv=2, param_grid={"criterion": Categorical([candidate])}
+    )
+    selector = SelectFromModel(search, importance_getter="best_estimator_.feature_importances_")
+    selector.fit(features[:60], target[:60])
+    native = clone(tree).set_params(criterion=candidate).fit(features[:60], target[:60])
+    try:
+        native.predict(held_out)
+    except ValueError as exc:
+        assert "NaN" in str(exc)
+        with pytest.raises(ValueError, match="NaN"):
+            selector.transform(held_out)
+    else:
+        np.testing.assert_array_equal(
+            selector.transform(held_out), held_out[:, selector.get_support()]
+        )
 
 
 class _FitEvents:
