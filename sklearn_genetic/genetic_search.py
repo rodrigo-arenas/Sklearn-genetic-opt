@@ -137,6 +137,12 @@ from sklearn.exceptions import FitFailedWarning, NotFittedError, UnsetMetadataPa
 from sklearn.metrics._scorer import _MultimetricScorer, _check_multimetric_scoring
 from sklearn.model_selection._search import BaseSearchCV
 
+# Access the implementations without enabling experimental APIs for the caller.
+from sklearn.model_selection._search_successive_halving import (
+    HalvingGridSearchCV,
+    HalvingRandomSearchCV,
+)
+
 try:
     from sklearn.model_selection._search import _search_estimator_has
 except ImportError:  # scikit-learn 1.5
@@ -198,6 +204,7 @@ from .config import EvolutionConfig, OptimizationConfig, PopulationConfig, Runti
 _SELECTOR_TRANSFORM = getattr(SelectorMixin.transform, "__wrapped__", SelectorMixin.transform)
 _CSC_TRANSFORM_MIN_ENTRIES = 16_384
 _FEATURE_ENSEMBLES = (VotingClassifier, VotingRegressor, StackingClassifier, StackingRegressor)
+_RANDOMIZED_SEARCHES = (RandomizedSearchCV, HalvingRandomSearchCV)
 
 
 def _feature_input_tags(estimator):
@@ -559,7 +566,9 @@ def _candidate_feature_support(estimator, grid, supports):
 
 def _search_grids(search):
     space = (
-        search.param_distributions if isinstance(search, RandomizedSearchCV) else search.param_grid
+        search.param_distributions
+        if isinstance(search, _RANDOMIZED_SEARCHES)
+        else search.param_grid
     )
     return space if isinstance(space, (tuple, list)) else (space,)
 
@@ -811,7 +820,7 @@ def _numeric_search_input(X, estimator, *, raw, finite, fitted_dtype=None):
     if not isinstance(X, np.ndarray) or X.ndim != 2 or X.dtype.kind != "O":
         return None
     search = _feature_pipeline_step(estimator)
-    if type(search) not in _FEATURE_SEARCHES or (raw and type(search) is not RandomizedSearchCV):
+    if type(search) not in _FEATURE_SEARCHES or (raw and type(search) not in _RANDOMIZED_SEARCHES):
         return None
     kind = pd.api.types.infer_dtype(X.ravel(), skipna=False)
     if kind not in ("integer", "floating", "mixed-integer-float", "boolean"):
@@ -3674,9 +3683,6 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         return scorer(self.best_estimator_, X, *targets, **params)
 
 
-_FEATURE_SEARCHES = (GridSearchCV, RandomizedSearchCV, GASearchCV)
-
-
 class _MaskConfiguredSearch(_FeatureMaskOnClone):
     def set_params(self, **params):
         super().set_params(**params)
@@ -3694,6 +3700,14 @@ class _FeatureMetadataRandomizedSearch(_MaskConfiguredSearch, RandomizedSearchCV
     pass
 
 
+class _FeatureMetadataHalvingGridSearch(_MaskConfiguredSearch, HalvingGridSearchCV):
+    pass
+
+
+class _FeatureMetadataHalvingRandomSearch(_MaskConfiguredSearch, HalvingRandomSearchCV):
+    pass
+
+
 class _FeatureMetadataGeneticSearch(_MaskConfiguredSearch, GASearchCV):
     pass
 
@@ -3701,8 +3715,11 @@ class _FeatureMetadataGeneticSearch(_MaskConfiguredSearch, GASearchCV):
 _MASKED_SEARCH_TYPES = {
     GridSearchCV: _FeatureMetadataGridSearch,
     RandomizedSearchCV: _FeatureMetadataRandomizedSearch,
+    HalvingGridSearchCV: _FeatureMetadataHalvingGridSearch,
+    HalvingRandomSearchCV: _FeatureMetadataHalvingRandomSearch,
     GASearchCV: _FeatureMetadataGeneticSearch,
 }
+_FEATURE_SEARCHES = tuple(_MASKED_SEARCH_TYPES)
 _NATIVE_METADATA_TYPES = {masked: native for native, masked in _MASKED_SEARCH_TYPES.items()}
 _NATIVE_METADATA_TYPES[_FeatureMetadataPipeline] = Pipeline
 

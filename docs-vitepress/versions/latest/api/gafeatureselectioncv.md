@@ -254,6 +254,12 @@ The selector also exposes the target requirements of its estimator to
 scikit-learn. For example, a pipeline ending in `GammaRegressor` requires
 positive targets.
 
+For successive halving, import `enable_halving_search_cv` from
+`sklearn.experimental` and use `HalvingGridSearchCV` or
+`HalvingRandomSearchCV` as the selector's estimator. Their candidate pipelines
+can encode categorical columns or impute missing values on the training rows
+allocated to each round.
+
 A custom numeric transformer can be the first step in a cached pipeline.
 It needs the usual cloning, `fit` and `transform` methods. When the transformer
 provides no input tags, the selector accepts finite numeric feature matrices.

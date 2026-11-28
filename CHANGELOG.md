@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection now accepts `HalvingGridSearchCV` and
+  `HalvingRandomSearchCV` with categorical or sparse preprocessing, multi-output
+  regression targets and routed validation features.
+
 - `GAFeatureSelectionCV` supports cached pipelines beginning with a cloneable
   custom numeric transformer that has no scikit-learn tags, including CSR inputs.
 

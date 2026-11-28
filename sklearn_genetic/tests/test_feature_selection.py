@@ -627,6 +627,16 @@ def test_feature_selection_preserves_multioutput_targets(kind):
             assert tags.classifier_tags.multi_label
 
 
+def _halving_search(kind, estimator, candidates, **options):
+    from sklearn.experimental import enable_halving_search_cv  # noqa: F401
+    from sklearn.model_selection import HalvingGridSearchCV, HalvingRandomSearchCV
+
+    options.update(factor=2, min_resources=24, random_state=11, n_jobs=1)
+    if kind == "halving_grid":
+        return HalvingGridSearchCV(estimator, candidates, **options)
+    return HalvingRandomSearchCV(estimator, candidates, n_candidates=2, **options)
+
+
 @pytest.mark.parametrize(
     "wrapper",
     [
@@ -640,6 +650,8 @@ def test_feature_selection_preserves_multioutput_targets(kind):
         "tuned",
         "grid",
         "randomized",
+        "halving_grid",
+        "halving_randomized",
         "genetic",
     ],
 )
@@ -684,16 +696,18 @@ def test_meta_estimators_receive_raw_features(wrapper, raw):
         estimator = OneVsRestClassifier(classifier)
     elif wrapper == "output_code":
         estimator = OutputCodeClassifier(classifier, random_state=11)
-    elif wrapper in ("grid", "randomized"):
+    elif wrapper in ("grid", "randomized", "halving_grid", "halving_randomized"):
         # The search supplies its first transformer through the candidate parameters.
         template = Pipeline([("prep", "passthrough"), ("model", LogisticRegression())])
         candidates = {"prep": [make_pipeline(prep)], "model__C": [0.5, 1.0]}
         if wrapper == "grid":
             estimator = GridSearchCV(template, candidates, cv=2, error_score="raise")
-        else:
+        elif wrapper == "randomized":
             estimator = RandomizedSearchCV(
                 template, candidates, n_iter=2, cv=2, random_state=11, error_score="raise"
             )
+        else:
+            estimator = _halving_search(wrapper, template, candidates, cv=2, error_score="raise")
     elif wrapper == "genetic":
         estimator = GASearchCV(
             classifier,
@@ -920,7 +934,8 @@ def test_numeric_search_preserves_object_array_conversion(layout):
         np.testing.assert_allclose(selector.predict(batch)[1:], expected.predict(X[-7:, mask]))
 
 
-def test_random_preprocessing_distribution_accepts_numeric_object_rows():
+@pytest.mark.parametrize("wrapper", ["randomized", "halving_randomized"])
+def test_random_preprocessing_distribution_accepts_numeric_object_rows(wrapper):
     from sklearn.linear_model import Ridge
     from sklearn.model_selection import RandomizedSearchCV
 
@@ -929,14 +944,14 @@ def test_random_preprocessing_distribution_accepts_numeric_object_rows():
             return make_pipeline(FunctionTransformer(np.log1p))
 
     X, y = load_iris(return_X_y=True)
-    model = RandomizedSearchCV(
-        Pipeline([("prep", "passthrough"), ("model", Ridge())]),
-        {"prep": NumericStep()},
-        n_iter=1,
-        random_state=0,
-        cv=2,
-        error_score="raise",
-    )
+    template = Pipeline([("prep", "passthrough"), ("model", Ridge())])
+    grid = {"prep": NumericStep()}
+    if wrapper == "halving_randomized":
+        model = _halving_search(wrapper, template, grid, cv=2, error_score="raise")
+    else:
+        model = RandomizedSearchCV(
+            template, grid, n_iter=1, random_state=0, cv=2, error_score="raise"
+        )
     selector = _fit_small_feature_selector(model, X[:-8].astype(object), y[:-8])
     mask = selector.get_support()
     expected = clone(model).fit(X[:-8, mask], y[:-8])
@@ -954,6 +969,8 @@ def test_random_preprocessing_distribution_accepts_numeric_object_rows():
         (1, "grid"),
         (2, "grid"),
         (2, "randomized"),
+        (1, "halving_grid"),
+        (2, "halving_randomized"),
         (2, "genetic"),
     ],
 )
@@ -984,6 +1001,10 @@ def test_feature_selection_preserves_transformed_target_dimensions(columns, wrap
             random_state=11,
             cv=2,
             error_score="raise",
+        )
+    elif wrapper in ("halving_grid", "halving_randomized"):
+        target_model = _halving_search(
+            wrapper, target_model, {"regressor__C": [1, 2]}, cv=2, error_score="raise"
         )
     elif wrapper == "genetic":
         target_model = GASearchCV(
@@ -2728,6 +2749,8 @@ def test_feature_masks_follow_validation_metadata_through_pipeline(
         "double",
         "replace_grid",
         "replace_randomized",
+        "replace_halving_grid",
+        "replace_halving_randomized",
         "replace_genetic",
         "replace_classifier",
         "replace_grid_space",
@@ -2787,6 +2810,9 @@ def test_validation_feature_mask_is_local_to_the_routed_recipient(
             from sklearn.model_selection import RandomizedSearchCV
 
             model = RandomizedSearchCV(pipeline, {}, n_iter=1, random_state=11, **options)
+        elif base in ("halving_grid", "halving_randomized"):
+            candidates = {"externaldataclassifier__strategy": ["prior", "most_frequent"]}
+            model = _halving_search(base, pipeline, candidates, **options)
         elif base == "genetic":
             from ..space import Categorical
 
