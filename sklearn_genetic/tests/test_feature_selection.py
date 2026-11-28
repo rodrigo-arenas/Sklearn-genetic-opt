@@ -327,13 +327,14 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(
         "identity",
         "outlier",
         "target_regressor",
+        "bagging",
         "voting",
         "stacking",
     ],
 )
 def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, monkeypatch):
     from sklearn.compose import TransformedTargetRegressor
-    from sklearn.ensemble import StackingClassifier, VotingClassifier
+    from sklearn.ensemble import BaggingClassifier, StackingClassifier, VotingClassifier
     from sklearn.kernel_ridge import KernelRidge
 
     X, y = load_iris(return_X_y=True)
@@ -351,6 +352,8 @@ def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, mo
             estimator = make_pipeline(prefix, estimator)
         elif kind == "target_regressor":
             estimator = TransformedTargetRegressor(regressor=KernelRidge(kernel="precomputed"))
+        elif kind == "bagging":
+            estimator = BaggingClassifier(estimator, n_estimators=2, random_state=11)
         elif kind in ("voting", "stacking"):
             ensemble = VotingClassifier if kind == "voting" else StackingClassifier
             estimator = ensemble([("raw", DummyClassifier()), ("kernel", estimator)])
@@ -1201,9 +1204,11 @@ def test_unconfigured_voting_selector_can_be_inspected_before_fit(members):
 
 @pytest.mark.parametrize("family", ["classifier", "regressor"])
 @pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
-@pytest.mark.parametrize("ensemble", ["voting", "stacking"])
+@pytest.mark.parametrize("ensemble", ["voting", "stacking", "bagging"])
 def test_ensemble_models_share_original_selected_columns(family, raw, ensemble):
     from sklearn.ensemble import (
+        BaggingClassifier,
+        BaggingRegressor,
         StackingClassifier,
         StackingRegressor,
         VotingClassifier,
@@ -1229,7 +1234,10 @@ def test_ensemble_models_share_original_selected_columns(family, raw, ensemble):
         ("b", make_pipeline(second, model)),
         ("skip", "drop"),
     ]
-    if ensemble == "stacking":
+    if ensemble == "bagging":
+        bag = BaggingClassifier if family == "classifier" else BaggingRegressor
+        estimator = bag(make_pipeline(prep, model), n_estimators=3, random_state=17)
+    elif ensemble == "stacking":
         stack = StackingClassifier if family == "classifier" else StackingRegressor
         passthrough = raw == "sparse_missing"
         final = make_pipeline(SimpleImputer(), model) if passthrough else None

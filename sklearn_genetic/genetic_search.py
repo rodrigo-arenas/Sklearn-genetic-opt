@@ -18,6 +18,8 @@ from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import (
+    BaggingClassifier,
+    BaggingRegressor,
     StackingClassifier,
     StackingRegressor,
     VotingClassifier,
@@ -287,6 +289,8 @@ def _feature_pipeline_step(estimator, *, last=False):
         if (
             type(estimator)
             in (
+                BaggingClassifier,
+                BaggingRegressor,
                 CalibratedClassifierCV,
                 FixedThresholdClassifier,
                 MultiOutputClassifier,

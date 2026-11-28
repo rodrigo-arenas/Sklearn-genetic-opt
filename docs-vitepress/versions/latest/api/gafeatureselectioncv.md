@@ -195,6 +195,11 @@ labels assigned with the winning feature mask. For a clusterer such as
 `DBSCAN`, supply a scorer that evaluates held-out rows. To retrieve the
 selected input columns, call `selector.transform(X_train)`.
 
+With `BaggingClassifier` or `BaggingRegressor`, put the encoder or imputer
+in the bagging estimator's base pipeline. Each learner fits its preprocessing
+on its own training samples. Bagging draws its features from the selected
+columns, preserving their category values and missing entries.
+
 A `StackingClassifier` can receive a dense binary target matrix with one
 column per label. Choose base classifiers and a final classifier that accept
 multilabel targets, such as decision trees. The selector preserves the label

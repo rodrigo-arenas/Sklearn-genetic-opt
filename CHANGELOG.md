@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Genetic feature selection preserves categories and sparse missing entries for
+  preprocessing inside bagging classifiers and regressors.
+
 - Replacing the estimator or one of its pipeline steps with `set_params` updates
   the available training methods and their metadata requests for the next search.
 
