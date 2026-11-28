@@ -1,8 +1,9 @@
-"""Compare one checkout's DEAP mutation on two datasets at matched CV budgets."""
+"""Compare one checkout's DEAP variation operator on two datasets at matched CV budgets."""
 
 import argparse
 from contextlib import redirect_stdout
 import csv
+import random
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -14,11 +15,37 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from threadpoolctl import threadpool_limits
 
 
+def mix_parent_copies(estimator, children, parent_keys):
+    """Experimental extra swap for this benchmark's scalar tree parameters."""
+    first, second = children
+    if estimator._individual_key(first) not in parent_keys:
+        return
+    different = [i for i, (a, b) in enumerate(zip(first, second)) if a != b]
+    if len(different) < 2:
+        return
+    i = random.choice(different)
+    first[i], second[i] = second[i], first[i]
+    if estimator.use_cache:
+        cache = estimator.fitness_cache
+        if (
+            estimator._individual_key(first) in cache
+            and estimator._individual_key(second) not in cache
+        ):
+            first[:], second[:] = second[:], first[:]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--retries", type=int, default=4)
+    parser.add_argument("--operator", choices=["mutation", "crossover"], default="mutation")
+    parser.add_argument(
+        "--mix-parent-copies", action="store_true", help="Run the experimental crossover swap"
+    )
     args = parser.parse_args()
+    crossover = args.operator == "crossover"
+    if args.mix_parent_copies and not crossover:
+        parser.error("--mix-parent-copies requires --operator crossover")
     sys.path.insert(0, str(args.source_root.resolve()))
 
     from sklearn_genetic import GASearchCV
@@ -34,7 +61,7 @@ def main():
             "cv_calls",
             "evaluated_rows",
             "unique_rows",
-            "mutation_calls",
+            f"{args.operator}_calls",
             "parent_copies",
             "best_cv",
             "holdout",
@@ -90,23 +117,27 @@ def main():
                     verbose=False,
                     scoring=scoring,
                     use_cache=cache,
-                    crossover_probability=0.0,
-                    mutation_probability=1.0,
+                    crossover_probability=float(crossover),
+                    mutation_probability=float(not crossover),
                     offspring_diversity_retries=args.retries,
                 )
-                mutate = GASearchCV.mutate
-                mutation_calls = parent_copies = 0
+                method = "mate" if crossover else "mutate"
+                operator = getattr(GASearchCV, method)
+                calls = parent_copies = 0
 
-                def count_mutation(estimator, child):
-                    nonlocal mutation_calls, parent_copies
-                    parent = estimator._individual_key(child)
-                    result = mutate(estimator, child)
-                    mutation_calls += 1
-                    parent_copies += estimator._individual_key(result[0]) == parent
+                def count_proposal(estimator, *parents):
+                    nonlocal calls, parent_copies
+                    keys = {estimator._individual_key(parent) for parent in parents}
+                    result = operator(estimator, *parents)
+                    if args.mix_parent_copies:
+                        mix_parent_copies(estimator, result, keys)
+                    # eaMuPlusLambda uses varOr, which retains only the first child.
+                    calls += 1
+                    parent_copies += estimator._individual_key(result[0]) in keys
                     return result
 
                 with (
-                    patch.object(GASearchCV, "mutate", count_mutation),
+                    patch.object(GASearchCV, method, count_proposal),
                     redirect_stdout(sys.stderr),
                 ):
                     search.fit(train, y_train, callbacks=CVBudgetStopping(24))
@@ -121,7 +152,7 @@ def main():
                         cv_calls,
                         len(rows),
                         len({tuple(sorted(row.items())) for row in rows}),
-                        mutation_calls,
+                        calls,
                         parent_copies,
                         round(abs(search.best_score_), 8),
                         round(metric(y_test, search.predict(test)), 8),

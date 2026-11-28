@@ -2326,6 +2326,53 @@ def test_smart_population_initializer_seeds_defaults_warm_starts_and_diversity()
     assert {individual[1] for individual in population} == {"gini", "entropy"}
 
 
+@pytest.mark.parametrize(
+    "algorithm,retries,use_cache,cached_depth,prefer_second",
+    [
+        ("eaMuPlusLambda", 1, True, 3, True),
+        ("eaMuCommaLambda", 1, True, 3, True),
+        ("eaMuPlusLambda", 1, True, 2, False),
+        ("eaMuPlusLambda", 1, True, None, False),
+        ("eaMuPlusLambda", 1, False, 3, False),
+        ("eaMuPlusLambda", 0, True, 3, False),
+        ("eaSimple", 1, True, 3, False),
+    ],
+)
+def test_uniform_crossover_order_for_algorithms_that_keep_one_child(
+    monkeypatch, algorithm, retries, use_cache, cached_depth, prefer_second
+):
+    import random
+
+    warm = [{"criterion": "gini", "max_depth": 2}, {"criterion": "entropy", "max_depth": 3}]
+    warm.extend(
+        {"criterion": criterion, "max_depth": depth}
+        for criterion, depth in (("gini", 3), ("entropy", 2))
+        if cached_depth in (None, depth)
+    )
+    search = GASearchCV(
+        DecisionTreeClassifier(random_state=7),
+        random_state=17,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+        use_cache=use_cache,
+        algorithm=algorithm,
+        warm_start_configs=warm,
+        population_size=len(warm),
+        cv=2,
+        param_grid={"criterion": Categorical(["gini", "entropy"]), "max_depth": Integer(2, 3)},
+        offspring_diversity_retries=retries,
+    ).fit(X_train[:40], y_train[:40])
+    # This seed swaps only the depth, so the raw first child is ["gini", 3].
+    monkeypatch.setattr("deap.tools.crossover.random", random.Random(10))
+    a, b = ["gini", 2], ["entropy", 3]
+    first, second = search.mate(a, b)
+    assert first is a and second is b
+    pair = (["gini", 3], ["entropy", 2])
+    assert (first, second) == (pair[::-1] if prefer_second else pair)
+
+
 def test_integer_search_space_is_repaired_after_single_dimension_crossover():
     estimator = GASearchCV(
         DecisionTreeClassifier(random_state=42),

@@ -3033,3 +3033,50 @@ these splits. Compare the [per-seed results](results/performance-v2/mutation-ret
 using the [reproduction script](results/performance-v2/mutation-retries.py).
 Run the same script with `--source-root` pointing to each checkout and the same
 Python environment. It writes one CSV row per search.
+
+## Repeated children from uniform crossover
+
+We reused the preceding mutation experiment's tree search spaces, five seeds,
+splits, population of six, three folds and budget of 24 actual candidate CV
+evaluations per search. To isolate crossover, its probability was 1 and mutation
+probability was 0. All searches used `eaMuPlusLambda`, the default diversity
+control and four offspring retries. With this algorithm DEAP retains one child
+from each pair. We counted a parent copy when that retained proposal matched
+either input parent, before duplicate replacement. The 25% holdout was scored
+only after selecting the CV winner.
+
+The original policy at `07450db` retained the first child. The shipped policy
+prefers its sibling when only the first child has a cached score. A third,
+experimental policy also swaps one randomly chosen differing coordinate if
+the raw pair reproduces the parents and at least two coordinates differ.
+Counts sum over ten searches per cache setting. Each column had 240 actual
+CV evaluations per setting.
+
+| Measure | Original | Prefer unseen sibling | Also mix parent copies |
+|---|---:|---:|---:|
+| Parent copies / 240 crossover proposals, cache on | 88 | 88 | 17 |
+| Parent copies / 240 crossover proposals, cache off | 88 | 88 | 17 |
+| Rows served from cache, cache on | 3 | 2 | 2 |
+| Distinct configurations fitted, cache on | 240 | 240 | 240 |
+| Distinct configurations fitted, cache off | 238 | 238 | 235 |
+
+The sibling preference used an already-generated child. In the diabetes search
+with seed 19 it removed one cache hit. Every seed retained its original best
+CV and holdout score. Both cache settings gave the same five-seed medians.
+
+| Dataset and metric | Original best CV / holdout | Prefer sibling best CV / holdout | Also mix copies best CV / holdout |
+|---|---:|---:|---:|
+| Breast cancer, balanced accuracy (higher is better) | 0.94421 / 0.91614 | 0.94421 / 0.91614 | 0.94548 / 0.90839 |
+| Diabetes, MAE (lower is better) | 48.00895 / 51.29668 | 48.00895 / 51.29668 | 48.43022 / 51.29668 |
+
+Forced mixing lowered held-out balanced accuracy on four seeds and tied on one.
+It improved held-out diabetes MAE on one seed and tied on four. We kept forced
+mixing in the benchmark only. These counts and scores describe two datasets
+on one held-out split each.
+
+See the [per-search results](results/performance-v2/crossover-retries.csv).
+Pass `--operator crossover` to the [shared runner](results/performance-v2/mutation-retries.py)
+with `--source-root` set first to the original checkout and then to the updated
+checkout. Add `--mix-parent-copies` on the updated checkout to reproduce the
+experimental column. The Python and dependency versions match the mutation
+experiment above.

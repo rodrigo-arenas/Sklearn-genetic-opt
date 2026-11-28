@@ -2886,7 +2886,9 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
     offspring_diversity_retries : int, default=0
         Number of retries used when replacing duplicate or parent-matching
         offspring with new random candidates. DEAP hyperparameter mutation can also
-        retry on other variable dimensions after a parent copy or cache hit.
+        retry on other variable dimensions after a parent copy or cache hit. With
+        caching and a multi-parameter space, mu/lambda algorithms can retain the
+        unscored crossover sibling when the first child is already cached.
 
     diversity_threshold : float, default=0.25
         Diversity value below which diversity control can trigger.
@@ -3342,6 +3344,17 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         offspring_1, offspring_2 = self.toolbox.mate_raw(individual_1, individual_2)
         self._repair_individual(offspring_1)
         self._repair_individual(offspring_2)
+        # varOr discards the second child even when only that child is new.
+        if (
+            getattr(self, "offspring_diversity_retries", 0)
+            and self.use_cache
+            and len(offspring_1) > 1
+            and self.algorithm in ("eaMuPlusLambda", "eaMuCommaLambda")
+            and (cache := getattr(self, "fitness_cache", None))
+            and self._individual_key(offspring_1) in cache
+            and self._individual_key(offspring_2) not in cache
+        ):
+            offspring_1[:], offspring_2[:] = offspring_2[:], offspring_1[:]
         return offspring_1, offspring_2
 
     def mutate(self, individual):

@@ -80,6 +80,13 @@ search. With caching disabled, the operator can detect a copy of the parent
 but has no score history to consult. DEAP separately checks the resulting
 offspring against parents and siblings before evaluation.
 
+With positive retries and caching, DEAP's `eaMuPlusLambda` and
+`eaMuCommaLambda` also reuse the two children of a multi-parameter uniform
+crossover. These algorithms retain one child per mating. If the first child's
+configuration already has a cached score and the second child's configuration
+is new, the search retains the second child. This takes no extra random draws.
+The usual duplicate checks still apply within the generation.
+
 Local refinement (`local_search=True`) uses the same variable dimensions when
 choosing a neighbor of an elite candidate. Each step proposes one neighbor per
 selected elite. Clipping and previously visited configurations can reduce the

@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Search spaces
 
+- With caching and positive `offspring_diversity_retries`, multi-parameter DEAP
+  searches using `eaMuPlusLambda` or `eaMuCommaLambda` retain the second
+  crossover child when only the first child's configuration is already cached.
+
 - With positive `offspring_diversity_retries`, DEAP hyperparameter mutation
   can try another parameter when a draw repeats the parent or a cached
   configuration. Each child still changes at most one parameter.

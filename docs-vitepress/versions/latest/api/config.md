@@ -207,7 +207,7 @@ OptimizationConfig(
 | `adaptive_selection` | bool | `False` | Adjust tournament size based on current diversity and stagnation |
 | `selection_pressure_min` | int | `2` | Minimum tournament size when diversity is low |
 | `selection_pressure_max` | int or None | `None` | Maximum tournament size. `None` uses `tournament_size` from `EvolutionConfig` |
-| `offspring_diversity_retries` | int | `0` | Extra attempts when replacing duplicate offspring. For DEAP hyperparameter mutation, also bounds retries on other parameters after a parent copy or cache hit. [Mutation behavior](./gasearchcv) |
+| `offspring_diversity_retries` | int | `0` | Extra attempts when replacing duplicate offspring. For DEAP hyperparameter mutation, also bounds retries on other parameters after a parent copy or cache hit. With caching, DEAP's mu/lambda algorithms can retain an unseen crossover sibling in multi-parameter searches. [Mutation and crossover behavior](./gasearchcv) |
 
 ### Fitness Sharing
 
