@@ -15,6 +15,8 @@ You are reading the **latest (development)** docs. For stable documentation, see
 
 Running hyperparameter search on all features wastes compute on noise. Running feature selection with default hyperparameters means the selection is biased. The two-stage approach: (1) select features with default params, (2) retune on the selected subset.
 
+When you want to choose model settings for **each** proposed subset, use the [nested pipeline search recipe](./nested-column-search). Here the second search runs once, after the first stage chooses a mask.
+
 :::warning Avoid leaking test data
 Apply `selector.support_` to train data only, then apply the same mask to the test set. Never fit anything on the test set.
 :::

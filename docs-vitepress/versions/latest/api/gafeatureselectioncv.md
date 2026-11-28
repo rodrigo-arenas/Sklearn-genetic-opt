@@ -387,7 +387,8 @@ its configured pipeline and the outer feature mask. For example, a search
 over `{"prep": [numeric_preprocessor, mixed_preprocessor]}` can use different
 fixed column lists for the two preprocessors. The inner search keeps the
 original parameter values in `best_params_` and fits its winning
-`best_estimator_` on the selected columns.
+`best_estimator_` on the selected columns. For a complete regression workflow, see
+[select DataFrame columns and tune a pipeline together](../recipes/feature-selection/nested-column-search).
 
 ```python
 from sklearn.compose import make_column_transformer

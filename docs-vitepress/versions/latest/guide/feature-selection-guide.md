@@ -503,7 +503,7 @@ X_test_sel  = selector.transform(X_test)
 
 **Treating `support_` as ground truth.** There is always selection variance — run the search twice with different random seeds and the mask will differ by a few features. Treat the selection as a strong heuristic, not as definitively correct.
 
-**Not validating on a held-out test set.** The best CV score from the search is optimistic — the search selected the mask partly based on that score. Always evaluate `selector.best_estimator_` on a `X_test` set that played no role in the selection.
+**Not validating on a held-out test set.** The best CV score from the search is optimistic — the search selected the mask partly based on that score. With refitting enabled, call `selector.score(X_test, y_test)` or `selector.predict(X_test)` on the original held-out columns. The selector applies its mask. The wrapped `best_estimator_` expects the selected subset.
 
 ## See Also
 
@@ -512,6 +512,8 @@ X_test_sel  = selector.transform(X_test)
 - [Tuning scikit-learn Pipelines](./pipeline-tuning) — combine feature selection and model hyperparameters in a single Pipeline
 - [Common Hyperparameter Tuning Mistakes](./common-mistakes) — data leakage in feature selection
 - [API: GAFeatureSelectionCV](../api/gafeatureselectioncv) — full API reference including all config options
+- [Tune a Pipeline for Each Feature Subset](../recipes/feature-selection/nested-column-search) — select mixed-type columns and tune regression inside the training folds
+- [Select Columns for Clustering](../api/gafeatureselectioncv#select-columns-for-clustering) — evaluate feature subsets without target labels
 - [Feature Selection for Multi-Output Regression](../examples/multi-output-feature-selection) — choose one feature set for multiple targets
 - [Feature Selection for Categorical Columns](../examples/categorical-feature-selection) — fit an encoder inside the search pipeline
 - [Examples: Feature Selection](../examples/feature-selection) — shorter self-contained recipe

@@ -48,6 +48,7 @@ Recipes are short, copy-paste ready solutions to specific problems. Each recipe 
 | Recipe | What it solves |
 |--------|---------------|
 | [Select Features on 50+ Columns](./feature-selection/high-dimensional) | Threshold strategy for large feature sets |
+| [Tune a Pipeline for Each Feature Subset](./feature-selection/nested-column-search) | Select named DataFrame columns and tune a ridge pipeline inside each training fold |
 | [Combine Feature Selection + Hyperparameter Tuning](./feature-selection/select-then-tune) | Two-stage: select features, then retune |
 | [Use a Custom Scorer for Feature Selection](./feature-selection/custom-scorer) | Wrap `roc_auc` with a feature-count penalty |
 | [Feature Selection with Cross-Validation](./feature-selection/cv-selection) | Per-fold selection to avoid leakage |
