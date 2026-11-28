@@ -237,11 +237,15 @@ class GeneticEstimatorMixin:
 
     def __getstate__(self):
         """Exclude unpicklable DEAP internals from the serialized state."""
-        return {
+        state = {
             key: value
             for key, value in self.__dict__.items()
             if key not in self._volatile_pickle_attrs
         }
+        # Nested searches also contribute to joblib hashes in older checkpoints.
+        if state.get("ensemble_sample_weight") is False:
+            del state["ensemble_sample_weight"]
+        return state
 
     def __setstate__(self, state):
         """Restore instance state, leaving DEAP attrs unset (rebuilt on fit)."""
@@ -259,6 +263,7 @@ class GeneticEstimatorMixin:
             self.__dict__.pop(key, None)
         self.optimizer_backend = "deap"
         self.objective_metric = None
+        self.ensemble_sample_weight = False
         self.__dict__.update(state)
 
     def _clear_fit_details(self):
@@ -316,6 +321,8 @@ class GeneticEstimatorMixin:
                 state["population_config"] = population_config
         if self.objective_metric is not None:
             state["objective_metric"] = self.objective_metric
+        if self.ensemble_sample_weight:
+            state["ensemble_sample_weight"] = True
         for key, default in self._checkpoint_optional_defaults.items():
             state[key] = getattr(self, key, default)
         return state

@@ -210,6 +210,55 @@ def test_feature_dataframe_checkpoint_retains_input_mode(engine, tmp_path):
             clone(model).fit(changed, y, callbacks=checkpoint)
 
 
+@pytest.mark.parametrize("engine", ["deap", pytest.param("scipy", marks=requires_scipy_backend)])
+def test_checkpoint_preserves_ensemble_weighted_folds(engine, tmp_path):
+    X, y = load_iris(return_X_y=True)
+    weights = np.arange(len(y)) % 4
+    model = search(
+        "parameters", optimizer_backend=engine, ensemble_sample_weight=True, use_cache=False
+    )
+    checkpoint = ModelCheckpoint(tmp_path / "weighted-search.pkl")
+    first = clone(model).fit(
+        X, y, sample_weight=weights, callbacks=[CVBudgetStopping(6), checkpoint]
+    )
+    resumed = clone(model).fit(
+        X, y, sample_weight=weights, callbacks=[CVBudgetStopping(3), checkpoint]
+    )
+    np.testing.assert_array_equal(
+        resumed.cv_results_["mean_test_score"][:6], first.cv_results_["mean_test_score"]
+    )
+    with pytest.raises(ValueError, match="Checkpoint .*"):
+        clone(model).set_params(ensemble_sample_weight=False).fit(
+            X, y, sample_weight=weights, callbacks=checkpoint
+        )
+
+
+@requires_scipy_backend
+def test_checkpoint_preserves_nested_search_from_before_ensemble_weights(tmp_path):
+    X, y = load_iris(return_X_y=True)
+    inner = search("parameters", generations=0, param_grid={"max_depth": Categorical([1])})
+    # A nested search serialized before the opt-in had no instance field for it.
+    del inner.ensemble_sample_weight
+    outer = GASearchCV(
+        Pipeline([("inner", inner)]),
+        cv=2,
+        param_grid={"inner__random_state": Integer(1, 8)},
+        optimizer_backend="scipy",
+        population_size=6,
+        generations=1,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+        use_cache=False,
+    )
+    checkpoint = ModelCheckpoint(tmp_path / "nested-search.pkl")
+    first = outer.fit(X, y, callbacks=[CVBudgetStopping(6), checkpoint])
+    resumed = clone(outer).fit(X, y, callbacks=[CVBudgetStopping(3), checkpoint])
+    np.testing.assert_array_equal(
+        resumed.cv_results_["mean_test_score"][:6], first.cv_results_["mean_test_score"]
+    )
+
+
 def test_feature_dataframe_mode_is_available_for_unlabeled_outliers():
     X, _ = load_iris(return_X_y=True, as_frame=True)
     model = GAFeatureSelectionCV(

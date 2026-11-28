@@ -478,6 +478,8 @@ def _config_hash(estimator, *, index_kinds="biu", python_selectors=True):
         params.pop("objective_metric", None)
     if not params.get("preserve_dataframe", False):
         params.pop("preserve_dataframe", None)
+    if not params.get("ensemble_sample_weight", False):
+        params.pop("ensemble_sample_weight", None)
     if "param_grid" in params:
         # Keep coordinate order. A bound scipy.stats sampler carries the process-wide
         # NumPy RNG and is derived entirely from the Continuous constructor settings.

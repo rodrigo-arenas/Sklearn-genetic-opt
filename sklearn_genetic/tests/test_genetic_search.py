@@ -77,6 +77,180 @@ def _small_search(search_type, estimator, **options):
 
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_weighted_ensemble_fit_follows_the_base_estimator(search_type):
+    from sklearn.datasets import make_classification
+    from sklearn.ensemble import AdaBoostClassifier, BaggingClassifier
+    from sklearn.neighbors import KNeighborsClassifier
+    from sklearn.utils.validation import has_fit_parameter
+
+    X, y = make_classification(
+        n_samples=96, n_features=5, n_informative=4, n_redundant=1, random_state=21
+    )
+    X, y = X[:80], y[:80]
+    weights = 1 + np.arange(len(y)) % 3
+    weighted = DecisionTreeClassifier(max_depth=1, random_state=17)
+    options = {"param_grid": {"max_depth": Categorical([1])}} if search_type is GASearchCV else {}
+    search = _small_search(search_type, weighted, cv=2, ensemble_sample_weight=True, **options)
+    assert not has_fit_parameter(
+        clone(search).set_params(ensemble_sample_weight=False), "sample_weight"
+    )
+    boosted = AdaBoostClassifier(estimator=search, n_estimators=2, random_state=32)
+    boosted.fit(X, y, sample_weight=weights)
+    root = boosted.estimators_[0].best_estimator_.tree_.value[0, 0]
+    np.testing.assert_allclose(root / root.sum(), np.bincount(y, weights=weights) / weights.sum())
+
+    class PositionalWeightNeighbors(KNeighborsClassifier):
+        def fit(self, X, y, sample_weight=None, /):
+            return super().fit(X, y)
+
+    search.set_params(estimator=PositionalWeightNeighbors())
+    if search_type is GASearchCV:
+        search.set_params(param_grid={"n_neighbors": Categorical([3])})
+    assert not has_fit_parameter(search, "sample_weight")
+    bagged = BaggingClassifier(estimator=search, n_estimators=2, max_samples=0.75, random_state=32)
+    bagged.fit(X, y)
+    for fitted, sampled in zip(bagged.estimators_, bagged.estimators_samples_, strict=True):
+        assert fitted.best_estimator_.n_samples_fit_ == len(sampled)
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_weighted_bagging_cv_only_sees_in_bag_rows(search_type):
+    from sklearn.ensemble import BaggingClassifier
+
+    ids = np.arange(48)
+    X = np.tile(ids[:, None], (1, 3))
+    y = ids % 2
+    scored = []
+    fitted_folds = []
+
+    class WeightedTree(DecisionTreeClassifier):
+        def fit(self, X, y, sample_weight=None, **params):
+            fitted_folds.append((X[:, 0].copy(), np.array(sample_weight)))
+            return super().fit(X, y, sample_weight=sample_weight, **params)
+
+    def accuracy(estimator, X, y):
+        scored.append(X[:, 0].copy())
+        return accuracy_score(y, estimator.predict(X))
+
+    options = {"param_grid": {"max_depth": Categorical([2])}} if search_type is GASearchCV else {}
+    search = _small_search(
+        search_type,
+        WeightedTree(max_depth=2, random_state=17),
+        cv=2,
+        scoring=accuracy,
+        ensemble_sample_weight=True,
+        final_selection=True,
+        final_selection_top_k=1,
+        final_selection_cv=3,
+        **options,
+    )
+    bag = BaggingClassifier(estimator=search, n_estimators=1, max_samples=0.75, random_state=32)
+    bag.fit(X, y)
+    counts = np.bincount(bag.estimators_samples_[0], minlength=len(y))
+    np.testing.assert_array_equal(np.unique(np.concatenate(scored)), np.flatnonzero(counts))
+    for rows, weights in fitted_folds:
+        np.testing.assert_array_equal(weights, counts[rows])
+        if len(rows) < len(y):
+            assert np.all(weights > 0)
+
+
+@pytest.mark.parametrize("fixed", ["predefined", "indices", "groups"])
+def test_ensemble_weights_respect_original_folds_and_split_metadata(fixed):
+    from sklearn import config_context
+    from sklearn.model_selection import GroupKFold, PredefinedSplit
+
+    ids = np.arange(27)
+    X = np.column_stack([ids, 2 * ids])
+    y = ids % 2
+    weights = (ids % 3).astype(float)
+    active = np.flatnonzero(weights)
+    sites = ids % 5
+
+    class SiteFolds(PredefinedSplit):
+        pass
+
+    predefined = SiteFolds(ids % 3 == 1)
+    if fixed == "groups":
+        expected = [
+            active[test] for _, test in GroupKFold(2).split(X[active], y[active], sites[active])
+        ]
+    else:
+        expected = [test[weights[test] > 0] for _, test in predefined.split()]
+    with config_context(enable_metadata_routing=True):
+        if fixed == "groups":
+            cv = GroupKFold(2).set_split_request(groups="sites")
+        elif fixed == "predefined":
+            cv = predefined
+        else:
+            cv = [(np.isin(ids, train), np.isin(ids, test)) for train, test in predefined.split()]
+        search = _small_search(
+            GASearchCV,
+            DecisionTreeClassifier(random_state=17).set_fit_request(sample_weight=True),
+            param_grid={"max_depth": Categorical([2])},
+            cv=cv,
+            ensemble_sample_weight=True,
+            scoring=lambda estimator, X, y: np.sum(X[:, 0]),
+        )
+        search.fit(X, y, sample_weight=weights, **({"sites": sites} if fixed == "groups" else {}))
+        for fold, test in enumerate(expected):
+            assert (
+                search.cv_results_[f"split{fold}_test_score"][search.best_index_] == ids[test].sum()
+            )
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_routed_bagging_weights_must_reach_the_estimator_fit(search_type):
+    from sklearn import config_context
+    from sklearn.ensemble import BaggingClassifier
+    from sklearn.neighbors import KNeighborsClassifier
+
+    X = np.arange(96).reshape(-1, 2)
+    y = np.arange(len(X)) % 2
+    with config_context(enable_metadata_routing=True):
+        metric = make_scorer(accuracy_score).set_score_request(sample_weight=True)
+        options = (
+            {"param_grid": {"n_neighbors": Categorical([1])}} if search_type is GASearchCV else {}
+        )
+        search = _small_search(
+            search_type,
+            KNeighborsClassifier(),
+            scoring=metric,
+            cv=2,
+            ensemble_sample_weight=True,
+            **options,
+        )
+        with pytest.raises(ValueError, match="ensemble_sample_weight.*fit"):
+            BaggingClassifier(
+                estimator=search, n_estimators=1, max_samples=0.75, random_state=32
+            ).fit(X, y)
+
+
+def test_ensemble_weights_keep_pairwise_prediction_columns():
+    from sklearn.kernel_ridge import KernelRidge
+
+    rows = np.linspace(-1, 1, 20)
+    kernel = np.exp(-((rows[:, None] - rows) ** 2))
+    weights = np.arange(20) % 3
+    active = np.flatnonzero(weights)
+
+    class KernelFolds(KFold):
+        def split(self, X, y=None, groups=None):
+            np.testing.assert_array_equal(X, kernel[np.ix_(active, active)])
+            yield from super().split(X, y, groups)
+
+    regressor = KernelRidge(kernel="precomputed")
+    search = _small_search(
+        GASearchCV,
+        regressor,
+        cv=KernelFolds(2),
+        param_grid={"alpha": Categorical([1.0])},
+        ensemble_sample_weight=True,
+    ).fit(kernel, rows, sample_weight=weights)
+    reference = clone(regressor).fit(kernel, rows, sample_weight=weights)
+    np.testing.assert_allclose(search.predict(kernel[:4]), reference.predict(kernel[:4]))
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 @pytest.mark.parametrize("sparse_format", ["csr", "csc", "coo"])
 def test_sparse_multilabel_targets_in_search_and_refit(search_type, sparse_format):
     from scipy.sparse import csr_matrix, issparse

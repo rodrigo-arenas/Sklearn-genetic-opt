@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import wraps
 import inspect
 from itertools import chain
 from math import isnan
@@ -14,7 +15,14 @@ import pandas as pd
 from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix, issparse
 from sklearn import get_config
 from sklearn.base import clone
-from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold, check_cv, cross_validate
+from sklearn.model_selection import (
+    GroupKFold,
+    KFold,
+    PredefinedSplit,
+    StratifiedKFold,
+    check_cv,
+    cross_validate,
+)
 from sklearn.base import is_classifier, is_regressor, BaseEstimator, MetaEstimatorMixin
 from sklearn.pipeline import Pipeline
 
@@ -78,7 +86,7 @@ def _default_outlier_scorer(estimator, X, y=None, sample_weight=None):
 
 
 from sklearn.feature_selection import SelectorMixin
-from sklearn.utils import check_array, check_X_y, check_random_state
+from sklearn.utils import _safe_indexing, check_array, check_X_y, check_random_state
 from sklearn.utils.metadata_routing import (
     MetadataRequest,
     MetadataRouter,
@@ -89,9 +97,11 @@ from sklearn.utils.metadata_routing import (
     get_routing_for_object,
     process_routing,
 )
-from sklearn.utils.metaestimators import available_if
+from sklearn.utils.metaestimators import _safe_split, available_if
 from sklearn.utils.validation import (
     _check_y,
+    _check_method_params,
+    _check_sample_weight,
     _num_samples,
     check_consistent_length,
     check_is_fitted,
@@ -366,6 +376,8 @@ def _restore_legacy_checkpoint(estimator, checkpoint):
     ):
         raise ValueError("Checkpoint optimization metric differs from this fit")
     state = checkpoint["estimator_state"]
+    if state.get("ensemble_sample_weight", False) != estimator.ensemble_sample_weight:
+        raise ValueError("Checkpoint uses a different ensemble_sample_weight setting")
     estimator.__dict__.update(state)
     if "final_selection_cv" in state:
         estimator._explicit_finalist_cv = state["final_selection_cv"]
@@ -374,6 +386,47 @@ def _restore_legacy_checkpoint(estimator, checkpoint):
             runtime["fitness_cache"], _get_criteria_sign(estimator.criteria)
         )
     return runtime
+
+
+def _fit_signature(estimator):
+    try:
+        return inspect.signature(getattr(estimator, "fit", None))
+    except (TypeError, ValueError):
+        # Some extension methods have no inspectable Python signature.
+        return None
+
+
+class _FitWithEstimatorWeights:
+    """Expose sample_weight to signature-based ensembles when the template supports it."""
+
+    def __init__(self, fit):
+        self.fit = fit
+
+        @wraps(fit)
+        def weighted_fit(*args, **kwargs):
+            return fit(*args, **kwargs)
+
+        # fit already forwards arbitrary fit_params. Only the signature used by
+        # has_fit_parameter differs, leaving metadata requests and forwarding intact.
+        signature = inspect.signature(fit)
+        parameters = list(signature.parameters.values())
+        parameters.insert(
+            -1, inspect.Parameter("sample_weight", inspect.Parameter.KEYWORD_ONLY, default=None)
+        )
+        weighted_fit.__signature__ = signature.replace(parameters=parameters)
+        self.weighted_fit = weighted_fit
+
+    def __get__(self, instance, owner=None):
+        if instance is None or not instance.ensemble_sample_weight:
+            return self.fit.__get__(instance, owner)
+        signature = _fit_signature(instance.estimator)
+        weight = signature.parameters.get("sample_weight") if signature is not None else None
+        supports_weights = weight is not None and weight.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+        method = self.weighted_fit if supports_weights else self.fit
+        return method.__get__(instance, owner)
 
 
 def _check_fit_params_supported(estimator, fit_params):
@@ -393,12 +446,10 @@ def _check_fit_params_supported(estimator, fit_params):
     if not fit_params or _routing_enabled():
         return
 
-    try:
-        parameters = inspect.signature(estimator.fit).parameters.values()
-    except (TypeError, ValueError):
-        # Can't introspect fit (e.g. a C-level callable); leave it to fit time.
+    signature = _fit_signature(estimator)
+    if signature is None:
         return
-
+    parameters = signature.parameters.values()
     if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
         return
 
@@ -569,6 +620,7 @@ class _FinalSelectionMixin:
     # Resolve the default when the active splitters are known. Explicit True,
     # False, None and aliases keep their scikit-learn meanings.
     __metadata_request__fit = {"groups": WARN}
+    ensemble_sample_weight = False  # Default for estimators serialized before this option.
 
     def _configured_scorer(self):
         if callable(self.scoring):
@@ -889,19 +941,42 @@ class _FinalSelectionMixin:
                     routed["groups"] = groups
         return routed
 
+    def _ensemble_cv_mask(self):
+        if not isinstance(self.ensemble_sample_weight, (bool, np.bool_)):
+            raise ValueError("ensemble_sample_weight must be a boolean")
+        weights = getattr(self, "_fit_params", {}).get("sample_weight")
+        if not self.ensemble_sample_weight or weights is None:
+            return None
+        weights = _check_sample_weight(weights, self.X_)
+        if np.any(weights < 0):
+            raise ValueError("Weighted ensembles require nonnegative sample_weight")
+        included = weights > 0
+        if not included.any():
+            raise ValueError("Weighted ensembles require at least one positive sample_weight")
+        return None if included.all() else included
+
     def _materialize_cv_splits(self, cv, *, classifier, copy_indices=True, other_cv=None):
         explicit = cv is not None and not isinstance(cv, Integral)
-        if (
-            copy_indices
-            and explicit
+        iterable = (
+            explicit
             and isinstance(cv, Iterable)
             and not isinstance(cv, str)
             and not hasattr(cv, "split")
-        ):
+        )
+        fixed = (
+            iterable
+            or getattr(getattr(cv, "split", None), "__func__", None) is PredefinedSplit.split
+        )
+        included = self._ensemble_cv_mask()
+        X, y = self.X_, self.y_
+        if included is not None and not fixed:
+            active = np.flatnonzero(included)
+            X, y = _safe_split(self.estimator, X, y, active)
+        if copy_indices and iterable:
             # check_cv consumes a raw fold iterable before its wrapper can yield it.
             folds = cv
         else:
-            split = check_cv(cv, self.y_, classifier=classifier).split
+            split = check_cv(cv, y, classifier=classifier).split
             groups = getattr(self, "groups_", None)
             groups_kwargs = {"groups": groups} if explicit and groups is not None else {}
             if (
@@ -918,9 +993,12 @@ class _FinalSelectionMixin:
                 and _split_accepts_groups(getattr(other_cv, "split", None)) is True
             ):
                 groups_kwargs = {}
-            folds = split(self.X_, self.y_, **groups_kwargs)
+            if included is not None and not fixed:
+                groups_kwargs = _check_method_params(self.X_, groups_kwargs, indices=active)
+            folds = split(X, y, **groups_kwargs)
             if (
-                copy_indices
+                included is None
+                and copy_indices
                 and explicit
                 and any(
                     type(cv) is splitter and getattr(split, "__func__", None) is method
@@ -929,6 +1007,19 @@ class _FinalSelectionMixin:
             ):
                 # These splitters yield independent training and validation arrays.
                 return list(folds)
+        if included is not None:
+            # Fixed selectors address the original data. Dynamic splitters return
+            # indices into the in-bag subset. Map both back for native CV slicing.
+            rows = np.arange(len(included)) if fixed else active
+
+            def in_bag(selector):
+                selected = _safe_indexing(rows, selector)
+                return selected[included[selected]] if fixed else selected
+
+            mapped = [(in_bag(train), in_bag(test)) for train, test in folds]
+            if any(not train.size or not test.size for train, test in mapped):
+                raise ValueError("Each CV fold needs positive-weight training and validation rows")
+            return mapped
         # A caller-provided splitter can overwrite the previous split on next().
         # The splitters created from int/None already yield independent arrays.
         return list(map(deepcopy, folds)) if copy_indices and explicit else list(folds)
@@ -1060,6 +1151,16 @@ class _FinalSelectionMixin:
             groups = None
         if not _routing_enabled() or (groups is None and not params):
             return scorer, params
+        if self.ensemble_sample_weight and params.get("sample_weight") is not None:
+            # Bagging sends the full dataset when any child requests weights.
+            # A scorer-only request would otherwise refit on out-of-bag rows.
+            receiver = self._fit_metadata_router(estimator, None)
+            weights = {"sample_weight": params["sample_weight"]}
+            if not receiver.route_params(caller="fit", params=weights).estimator.fit:
+                raise ValueError(
+                    "ensemble_sample_weight=True requires the estimator's fit to request "
+                    "sample_weight when metadata routing is enabled."
+                )
         split_router = None
         if route_groups and params:
             splits = self._add_split_metadata(MetadataRouter(owner=type(self).__name__))
@@ -1830,6 +1931,11 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         with ``refit=False`` or callable ``refit``. With a named ``refit``,
         either omit this option or use the same scorer name.
 
+    ensemble_sample_weight : bool, default=False
+        Expose the wrapped estimator's weighted fit to AdaBoost and bagging.
+        With bare ``sample_weight``, candidate and finalist folds exclude
+        zero-weight observations. The final refit receives all rows and weights.
+
     pre_dispatch : int or str, default='2*n_jobs'
         Controls the number of jobs that get dispatched during parallel
         execution. Reducing this number can be useful to avoid an
@@ -1973,6 +2079,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         *,
         optimizer_backend="deap",
         objective_metric=None,
+        ensemble_sample_weight=False,
     ):
         legacy_warm_start_configs = warm_start_configs
 
@@ -2093,6 +2200,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self.algorithm = algorithm
         self.refit = refit
         self.objective_metric = objective_metric
+        self.ensemble_sample_weight = ensemble_sample_weight
         self.n_jobs = n_jobs
         self.pre_dispatch = pre_dispatch
         self.error_score = error_score
@@ -2342,6 +2450,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
         return fitness_result
 
+    @_FitWithEstimatorWeights
     def fit(self, X, y=None, callbacks=None, groups=None, **fit_params):
         """
         Main method of GASearchCV, starts the optimization
@@ -2985,6 +3094,11 @@ class GAFeatureSelectionCV(
         prediction. This setting requires a DataFrame for these operations.
         Use ``set_output`` to control the container returned by ``transform``.
 
+    ensemble_sample_weight : bool, default=False
+        Expose the wrapped estimator's weighted fit to AdaBoost and bagging.
+        With bare ``sample_weight``, candidate and finalist folds exclude
+        zero-weight observations. The final refit receives all rows and weights.
+
     pre_dispatch : int or str, default='2*n_jobs'
         Controls the number of jobs that get dispatched during parallel
         execution. Reducing this number can be useful to avoid an
@@ -3142,6 +3256,7 @@ class GAFeatureSelectionCV(
         optimizer_backend="deap",
         objective_metric=None,
         preserve_dataframe=False,
+        ensemble_sample_weight=False,
     ):
         population_size = _resolve_config_value(
             evolution_config, "population_size", population_size
@@ -3258,6 +3373,7 @@ class GAFeatureSelectionCV(
         self.algorithm = algorithm
         self.refit = refit
         self.objective_metric = objective_metric
+        self.ensemble_sample_weight = ensemble_sample_weight
         self.n_jobs = n_jobs
         self.pre_dispatch = pre_dispatch
         self.error_score = error_score
@@ -3545,6 +3661,7 @@ class GAFeatureSelectionCV(
         )
         return min(matching, key=ranks.__getitem__, default=None)
 
+    @_FitWithEstimatorWeights
     def fit(self, X, y=None, callbacks=None, groups=None, **fit_params):
         """
         Main method of GAFeatureSelectionCV, starts the optimization

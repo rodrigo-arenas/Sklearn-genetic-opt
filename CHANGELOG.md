@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Set `ensemble_sample_weight=True` to use either search as a weighted base
+  estimator in AdaBoost or bagging. Candidate and finalist folds exclude
+  zero-weight rows, including out-of-bag observations.
+
 - Both searches accept sparse multilabel indicator targets for compatible
   classifiers such as `OneVsRestClassifier`. Training and scoring folds retain sparse labels.
 

@@ -35,6 +35,7 @@ GASearchCV(
     optimization_config=None,
     optimizer_backend="deap",
     objective_metric=None,
+    ensemble_sample_weight=False,
 )
 ```
 
@@ -49,6 +50,7 @@ GASearchCV(
 | `cv` | int, CV splitter, iterable or `None` | `3` | Cross-validation strategy, including for [outlier detection](../guide/outliers#choose-validation-folds). See [explicit fold validation](../tutorials/optimizer-backends#validate-explicit-cv-splits). |
 | `refit` | bool, str or callable | `True` | Refit the selected candidate. With multiple metrics, pass a metric name or a [refit function](../guide/advanced-optimizer-control#choose-a-refit-candidate-with-a-function) and `objective_metric`. |
 | `objective_metric` | str or `None`, keyword-only | `None` | Search objective for multiple metrics with `refit=False` or callable `refit` |
+| `ensemble_sample_weight` | bool, keyword-only | `False` | Advertise weighted fitting to ensembles when the template accepts the `sample_weight` keyword. Exclude zero-weight observations from candidate and finalist folds. |
 | `verbose` | bool | `True` | Print the generation log |
 | `error_score` | float or `"raise"` | `np.nan` | Replacement score for failed CV folds. With a numeric setting, candidates that [fail to fit every fold](../guide/troubleshooting#all-fits-failed) receive `NaN` and rank last. |
 | `return_train_score` | bool | `False` | Include training scores in `cv_results_` |
@@ -179,6 +181,17 @@ in their original order. See the [precomputed SVC example](../examples/precomput
 
 With metadata routing enabled, `fit` can receive
 [separate weights for estimator fitting and scoring](../guide/understand-cv#separate-training-and-validation-weights).
+For a weighted ensemble, set `ensemble_sample_weight=True` and wrap an estimator
+whose `fit` declares `sample_weight`, such as `DecisionTreeClassifier`.
+For example, `AdaBoostClassifier(estimator=search).fit(X, y, sample_weight=weights)`
+passes each round's weights into the search. CV splitters see the positive-weight
+rows once each. Precomputed folds keep their original row indices, with zero-weight
+rows removed. Each fit receives its training weights. Validation weighting follows
+the scorer's metadata requests, and the final refit receives the full weight vector.
+With metadata routing enabled and `scoring=None`, configure the tree with
+`set_fit_request(sample_weight=True).set_score_request(sample_weight=False)`
+for weighted fits and unweighted validation, or request weights in both methods.
+See the [AdaBoost example and out-of-bag scoring considerations](../guide/understand-cv#weighted-searches-inside-ensembles).
 After refitting with `scoring=None`, `pipeline.score` uses the winning estimator's
 metadata requests. For example, if the search replaces a pipeline regressor with
 one configured using `set_score_request(sample_weight=True)`, pass the evaluation

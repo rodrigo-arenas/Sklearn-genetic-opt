@@ -38,6 +38,7 @@ GAFeatureSelectionCV(
     optimizer_backend="deap",
     objective_metric=None,
     preserve_dataframe=False,
+    ensemble_sample_weight=False,
 )
 ```
 
@@ -54,6 +55,7 @@ GAFeatureSelectionCV(
 | `max_features` | int or `None` | `None` | Maximum number of selected columns per mask. By default all input columns are eligible; a nonempty subset is still required. |
 | `return_train_score` | bool | `False` | Include training-fold scores in `cv_results_`. |
 | `preserve_dataframe` | bool, keyword-only | `False` | Pass selected pandas columns with their names and dtypes to the wrapped estimator during search, finalist validation, refit and prediction. |
+| `ensemble_sample_weight` | bool, keyword-only | `False` | Advertise weighted fitting to ensembles when the template accepts the `sample_weight` keyword. Exclude zero-weight observations from candidate and finalist folds. |
 | `verbose` | bool | `True` | Print the generation log |
 | `keep_top_k` | int | `1` | Number of hall-of-fame individuals to keep across generations |
 | `elitism` | bool | `True` | DEAP control for carrying an elite into the next generation |
@@ -258,6 +260,16 @@ identifies the row the standard refit would select when the archived mask is
 available in the search results. `selected_index` identifies the callable's
 choice and `changed` compares those row indices.
 See the [example that refits the best observed mask](../guide/advanced-optimizer-control#refit-the-best-observed-feature-mask).
+
+To use the selector as the base classifier in `AdaBoostClassifier`, set
+`ensemble_sample_weight=True` and wrap a classifier whose `fit` declares
+`sample_weight`, such as `DecisionTreeClassifier`. Each boosting round passes
+its weights into feature selection and refit. Candidate and finalist validation
+use the positive-weight rows. The final refit receives all rows and weights.
+For metadata-routed bagging with `scoring=None`, use
+`set_fit_request(sample_weight=True).set_score_request(sample_weight=False)`
+on the tree for weighted fits and unweighted validation, or request weights in both methods.
+See the [AdaBoost example and out-of-bag scoring considerations](../guide/understand-cv#weighted-searches-inside-ensembles).
 
 Pass `sample_weight` to `score` to weight the evaluation rows when the
 selected scorer accepts it. With metadata routing enabled, request an
