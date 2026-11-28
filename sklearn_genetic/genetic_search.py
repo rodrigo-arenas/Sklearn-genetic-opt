@@ -2619,24 +2619,25 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         # BaseSearchCV already advertises the search splitter's requests.
         request = self._group_metadata_request()
         router = super().get_metadata_routing()
-        if self.refit and self.scoring is None:
+        if self.refit:
+            # CV evaluates all configured metrics on candidates. Public score uses
+            # the selected metric, or the winner's own score if no metric was given.
+            scorer, multimetric = self._configured_scorer()
+            router.add(
+                cv_scorer=_MultimetricScorer(scorers=scorer) if multimetric else scorer,
+                method_mapping=MethodMapping().add(caller="fit", callee="score"),
+            )
             if hasattr(self, "best_estimator_"):
-                # A repeated search still uses the template's CV scorer. Public
-                # score delegates to the fitted winner, which may contain other steps.
-                cv_scorer, _ = self._get_scorers()
-                router.add(
-                    cv_scorer=cv_scorer,
-                    method_mapping=MethodMapping().add(caller="fit", callee="score"),
-                )
-                receiver = (
-                    _default_outlier_scorer
-                    if self.scorer_ is _default_outlier_scorer
-                    else self.best_estimator_
-                )
-                self._add_score_routing(router, receiver)
-            elif _is_outlier_detector(self.estimator):
-                # Held-out weights are independent of detector fit requests.
-                self._add_score_routing(router, _default_outlier_scorer)
+                receiver = self.scorer_
+                if self.multimetric_:
+                    metric = self.refit if isinstance(self.refit, str) else self.refit_metric
+                    receiver = receiver.get(metric)
+                elif self.scoring is None and receiver is not _default_outlier_scorer:
+                    receiver = self.best_estimator_
+            else:
+                metric = self.objective_metric if callable(self.refit) else self.refit
+                receiver = scorer.get(metric) if multimetric else scorer
+            self._add_score_routing(router, receiver)
         if isinstance(request.fit.requests.get("groups"), str):
             # fit passes the aliased groups to both splitters. A concurrent
             # request from cv would also claim the outer splitter's groups.
@@ -2697,15 +2698,11 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             return super().score(X, y, **params)
 
         check_is_fitted(self, "best_estimator_")
-        scorer = self.scorer_[self.refit_metric] if self.multimetric_ else self.scorer_
+        metric = self.refit if isinstance(self.refit, str) else self.refit_metric
+        scorer = self.scorer_[metric] if self.multimetric_ else self.scorer_
         if params:
             _raise_for_params(params, self, "score")
-            router = (
-                self
-                if self.scoring is None
-                else self._add_score_routing(MetadataRouter(owner=type(self).__name__), scorer)
-            )
-            params = process_routing(router, "score", **params).scorer.score
+            params = process_routing(self, "score", **params).scorer.score
         return scorer(self.best_estimator_, X, *targets, **params)
 
 

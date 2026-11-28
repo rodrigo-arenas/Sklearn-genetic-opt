@@ -5339,8 +5339,27 @@ def test_multimetric_callable_refit_keeps_the_search_objective(task, engine):
     assert selected.score(X, y) == selected.cv_results_["mean_test_capacity"][selected.best_index_]
 
 
-@pytest.mark.parametrize("weighted_objective", [True, False])
-def test_multimetric_callable_refit_routes_score_metadata(weighted_objective):
+def test_score_routes_weights_after_switching_the_named_metric():
+    from sklearn import config_context
+    from sklearn.metrics import accuracy_score, get_scorer
+
+    X, y = load_iris(return_X_y=True)
+    weights = np.arange(len(y)) + 1
+    with config_context(enable_metadata_routing=True):
+        scoring = {
+            "plain": get_scorer("accuracy").set_score_request(sample_weight=False),
+            "weighted": get_scorer("accuracy").set_score_request(sample_weight=True),
+        }
+        model = search("parameters", scoring=scoring, refit="plain", generations=0).fit(X, y)
+        model.set_params(refit="weighted")
+        assert model.score(X, y, sample_weight=weights) == accuracy_score(
+            y, model.predict(X), sample_weight=weights
+        )
+
+
+@pytest.mark.parametrize("refit", ["accuracy", lambda results: 0], ids=["named", "callable"])
+@pytest.mark.parametrize("weighted_objective", [True, False, "importance"])
+def test_multimetric_refit_routes_score_metadata(weighted_objective, refit):
     from sklearn import config_context
     from sklearn.metrics import accuracy_score, get_scorer, make_scorer
 
@@ -5348,18 +5367,26 @@ def test_multimetric_callable_refit_routes_score_metadata(weighted_objective):
     weights = np.arange(len(y)) + 1
     with config_context(enable_metadata_routing=True):
         scorer = make_scorer(accuracy_score).set_score_request(sample_weight=weighted_objective)
-        f1 = get_scorer("f1_macro").set_score_request(sample_weight=True)
+        f1 = get_scorer("f1_macro").set_score_request(sample_weight="secondary_weight")
         model = search(
             "parameters",
             scoring={"accuracy": scorer, "f1": f1},
             objective_metric="accuracy",
-            refit=lambda results: 0,
+            refit=refit,
             generations=0,
-        ).fit(X, y)
+        )
+        assert not model.get_metadata_routing().consumes("score", ["secondary_weight"])
+        train = weights % 3 != 0
+        Pipeline([("search", model)]).fit(X[train], y[train], secondary_weight=weights[train])
+        X, y, weights = X[~train], y[~train], weights[~train]
+        with pytest.raises(TypeError, match="secondary_weight"):
+            model.score(X, y, secondary_weight=weights)
         if weighted_objective:
-            assert model.score(X, y, sample_weight=weights) == accuracy_score(
-                y, model.predict(X), sample_weight=weights
-            )
+            key = "importance" if weighted_objective == "importance" else "sample_weight"
+            predictions = model.predict(X)
+            expected = accuracy_score(y, predictions, sample_weight=weights)
+            assert expected != accuracy_score(y, predictions)
+            assert model.score(X, y, **{key: weights}) == expected
         else:
             with pytest.raises(TypeError, match="sample_weight"):
                 model.score(X, y, sample_weight=weights)

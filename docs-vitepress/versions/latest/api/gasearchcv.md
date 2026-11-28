@@ -127,6 +127,12 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `score(X, y=None, **params)` | Evaluate the refitted estimator using the configured scorer, or the search objective with multiple scorers. Scorer metadata requires metadata routing. |
 | `get_params()` / `set_params()` | Standard sklearn estimator interface |
 
+With multiple scorers and metadata routing enabled, `fit` accepts metadata for
+all candidate scores. On held-out rows, `score` accepts the requests of the
+named refit metric or, with callable refit, the metric named by `objective_metric`.
+For example, if that scorer uses `set_score_request(sample_weight="importance")`,
+call `search.score(X_test, y_test, importance=test_weights)`.
+
 Pass `y` if the estimator or a step in a scikit-learn `Pipeline` requires a
 target. The search raises a `ValueError` before evaluating candidates when a
 required target is missing. When the estimator accepts an omitted target,

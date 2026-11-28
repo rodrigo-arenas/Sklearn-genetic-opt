@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- With multiple metrics, `GASearchCV.score` accepts the metadata aliases of the
+  selected objective. Other metrics can request separate weights for cross-validation.
+
 - Both searches forward parameters for `predict_proba`, `predict_log_proba`
   and `decision_function`. With metadata routing enabled, a classifier pipeline
   inside either search can receive preprocessing metadata for held-out rows.
