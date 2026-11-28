@@ -120,6 +120,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `set_callbacks(*callbacks)` | Register [native scikit-learn fit observers](../guide/callbacks#observe-a-fit-with-scikit-learn-callbacks) on scikit-learn 1.9 or later. |
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
 | `predict(X, **params)` | Predict using `best_estimator_`. For example, `mean, std = search.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request the parameter on the regressor using `set_predict_request(return_std=True)`. |
+| `fit_predict(X, y=None, **params)` | Return training labels from the winner's single full-data refit. Available with refitting enabled when the estimator implements `fit_predict`. |
 | `fit_transform(X, y=None, **params)` | Run the search and obtain the training representation from the winner in one refit. Available when the search supports `transform`. |
 | `transform(X, **params)` | Transform new rows with the refitted winner. With metadata routing enabled, a containing pipeline can pass parameters requested by the winning transformer. |
 | `inverse_transform(X, **params)` | Reconstruct inputs with the refitted transformer when it supports that operation. For example, use `search.inverse_transform(values, copy=False)` with a searched `StandardScaler`. In a metadata-routed pipeline, configure this option with `set_inverse_transform_request(copy=True)` on the scaler. |
@@ -143,6 +144,13 @@ target. The search raises a `ValueError` before evaluating candidates when a
 required target is missing. When the estimator accepts an omitted target,
 call `fit(X)`. CV, refit and `score(X)` omit the target.
 See [custom scoring without labels](../examples/unlabeled-outlier-scoring).
+
+For clustering, call `pipeline.fit_predict(X_train)` when the final step is a
+`GASearchCV` wrapping an estimator such as `KMeans` or `DBSCAN`. Each
+candidate still trains on its training fold and is scored on the validation
+fold. For estimators such as `DBSCAN` that lack a default score, supply a
+scorer that can evaluate held-out rows. The winning estimator assigns labels
+to the full training set during refit.
 
 Use `fit_transform(X_train, y_train)` to train downstream steps on the
 cross-fitted encodings produced by `TargetEncoder`. A scikit-learn

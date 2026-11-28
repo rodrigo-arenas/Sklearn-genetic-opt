@@ -2718,6 +2718,59 @@ def test_column_transformer_names_match_the_searched_encoding(as_frame):
         assert issparse(columns.set_output(transform="default").transform(X))
 
 
+@pytest.mark.parametrize("routing", [False, True])
+def test_pipeline_fit_predict_searches_then_labels_training_rows_once(routing):
+    from sklearn import config_context
+    from sklearn.cluster import DBSCAN
+    from sklearn.metrics import pairwise_distances_argmin_min
+
+    X = np.array([[0.0], [4.0], [0.1], [4.1], [0.2], [4.2], [10.0], [4.3]])
+    weights = np.array([1, 1, 1, 1, 1, 1, 2, 1])
+    full_fits = []
+
+    class CountedDBSCAN(DBSCAN):
+        def fit(self, X, y=None, sample_weight=None):
+            if len(X) == len(weights):
+                full_fits.append(len(X))
+            return super().fit(X, y, sample_weight=sample_weight)
+
+    def score(estimator, X):
+        return -pairwise_distances_argmin_min(X, estimator.components_)[1].mean()
+
+    cv = KFold(2)
+    with config_context(enable_metadata_routing=routing):
+        model = CountedDBSCAN(min_samples=2)
+        if routing:
+            model.set_fit_request(sample_weight="density_weight")
+        search = _small_search(
+            GASearchCV,
+            model,
+            cv=cv,
+            param_grid={"eps": Categorical([0.1, 0.5])},
+            warm_start_configs=[{"eps": 0.1}, {"eps": 0.5}],
+            scoring=score,
+        )
+        pipeline = make_pipeline(search)
+        params = {"density_weight" if routing else "gasearchcv__sample_weight": weights}
+        labels = pipeline.fit_predict(X, **params)
+        for row, candidate in enumerate(search.cv_results_["params"]):
+            native = DBSCAN(min_samples=2, **candidate)
+            for fold, (train, test) in enumerate(cv.split(X)):
+                native.fit(X[train], sample_weight=weights[train])
+                assert search.cv_results_[f"split{fold}_test_score"][row] == pytest.approx(
+                    score(native, X[test])
+                )
+        expected = DBSCAN(min_samples=2, **search.best_params_).fit_predict(
+            X, sample_weight=weights
+        )
+        np.testing.assert_array_equal(labels, expected)
+        np.testing.assert_array_equal(search.best_estimator_.labels_, expected)
+        assert full_fits == [len(X)]
+        assert not hasattr(pipeline, "predict")
+        search.set_params(refit=False)
+        assert not hasattr(pipeline, "fit_predict")
+
+
 def test_training_pipeline_uses_cross_fitted_target_encodings_once():
     from sklearn.preprocessing import FunctionTransformer, TargetEncoder
 
@@ -2894,8 +2947,13 @@ def test_inverse_transform_preserves_the_installed_sklearn_Xt_contract():
         assert np.shares_memory(result, values)
 
 
-@pytest.mark.parametrize("winner_requests_groups", [True, False])
-def test_transform_only_groups_are_validated_against_the_winner(winner_requests_groups):
+@pytest.mark.parametrize("method", ["fit_transform", "fit_predict"])
+@pytest.mark.parametrize(
+    "winner_requests_groups, fitted", [(True, False), (False, False), (True, True)]
+)
+def test_training_only_groups_are_validated_against_the_winner(
+    method, winner_requests_groups, fitted
+):
     from sklearn import config_context
     from sklearn.base import BaseEstimator
 
@@ -2910,26 +2968,38 @@ def test_transform_only_groups_are_validated_against_the_winner(winner_requests_
         def fit_transform(self, X, y=None, batch=None):
             return self.fit(X, y).transform(X, batch)
 
+        def predict(self, X, batch=None):
+            return X[:, 0] if batch is None else batch
+
+        def fit_predict(self, X, y=None, batch=None):
+            return self.fit(X, y).predict(X, batch)
+
     X = np.arange(20).reshape(-1, 1)
     groups = X[:, 0] % 4
     with config_context(enable_metadata_routing=True):
-        template = GroupColumn().set_transform_request(batch="groups")
-        winner = GroupColumn().set_transform_request(
+        request = "set_transform_request" if method == "fit_transform" else "set_predict_request"
+        template = StandardScaler() if fitted else getattr(GroupColumn(), request)(batch="groups")
+        winner = getattr(GroupColumn(), request)(
             batch="groups" if winner_requests_groups else False
         )
         search = _small_search(
             GASearchCV,
             make_pipeline(template),
-            param_grid={"groupcolumn": Categorical([winner])},
+            param_grid={type(template).__name__.lower(): Categorical([winner])},
             cv=_UngroupedCV(),
             scoring=lambda estimator, X: 1.0,
         )
+        if fitted:
+            search.fit(X)
+            assert search.get_metadata_routing().consumes(method, ["groups"]) == {"groups"}
         pipeline = make_pipeline(search)
+        train = getattr(pipeline, method)
         if winner_requests_groups:
-            np.testing.assert_array_equal(pipeline.fit_transform(X, groups=groups), groups[:, None])
+            expected = groups[:, None] if method == "fit_transform" else groups
+            np.testing.assert_array_equal(train(X, groups=groups), expected)
         else:
-            with pytest.raises(TypeError, match=r"fit_transform.*groups"):
-                pipeline.fit_transform(X, groups=groups)
+            with pytest.raises(TypeError, match=rf"{method}.*groups"):
+                train(X, groups=groups)
 
 
 def test_column_transformer_clones_search_output_config_and_preserves_row_index():
