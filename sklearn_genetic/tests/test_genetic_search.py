@@ -2248,6 +2248,7 @@ def test_search_can_optimize_a_transformer_inside_a_regression_pipeline(with_sco
     search.set_params(refit=False).fit(X[:72], y[:72])
     assert not hasattr(search, "transform")
     assert not hasattr(search, "inverse_transform")
+    assert not hasattr(search, "fit_transform")
     assert not hasattr(search, "get_feature_names_out")
     assert not hasattr(search, "set_output")
 
@@ -2301,6 +2302,137 @@ def test_column_transformer_names_match_the_searched_encoding(as_frame):
         columns.transform(X)
     with config_context(transform_output="pandas"):
         assert issparse(columns.set_output(transform="default").transform(X))
+
+
+def test_training_pipeline_uses_cross_fitted_target_encodings_once():
+    from sklearn.preprocessing import FunctionTransformer, TargetEncoder
+
+    y = np.arange(30) % 2
+    X = np.array([[f"id-{row}"] for row in range(len(y))])
+    full_calls = []
+
+    class CountingEncoder(TargetEncoder):
+        def fit(self, X, y):
+            if len(X) == 30:
+                full_calls.append("fit")
+            return super().fit(X, y)
+
+        def fit_transform(self, X, y):
+            if len(X) == 30:
+                full_calls.append("fit_transform")
+            return super().fit_transform(X, y)
+
+    encoder = CountingEncoder(cv=3, target_type="binary", smooth=0.0)
+    search = _small_search(
+        GASearchCV,
+        encoder,
+        param_grid={"smooth": Categorical([0.0])},
+        cv=2,
+        scoring=lambda fitted, X, y: fitted.transform(X).shape[1],
+    )
+    pipeline = make_pipeline(search, FunctionTransformer())
+    training = pipeline.fit_transform(X, y)
+    reference = TargetEncoder(cv=3, target_type="binary", smooth=0.0)
+    np.testing.assert_allclose(training, reference.fit_transform(X, y))
+    np.testing.assert_allclose(pipeline.transform(X), reference.transform(X))
+    assert full_calls == ["fit_transform"]
+    search.fit(X, y)
+    assert full_calls == ["fit_transform", "fit"]
+
+
+@pytest.mark.parametrize("combined_method", [False, True])
+def test_fit_transform_routes_cv_and_training_metadata(combined_method):
+    from sklearn import config_context
+    from sklearn.base import BaseEstimator
+    from sklearn.model_selection import GroupKFold
+
+    class Center(BaseEstimator):
+        def __init__(self, scale=1):
+            self.scale = scale
+
+        def fit(self, X, y=None, sample_weight=None):
+            np.testing.assert_array_equal(sample_weight, X[:, 0] + 1)
+            self.center_ = np.average(X[:, 0], weights=sample_weight)
+            return self
+
+        def transform(self, X, offset=None):
+            return self.scale * (X - self.center_) + (0 if offset is None else offset[:, None])
+
+        def score(self, X, y=None, weights=None):
+            np.testing.assert_array_equal(weights, 100 - X[:, 0])
+            return float(np.mean(weights))
+
+    class CombinedCenter(Center):
+        def fit_transform(self, X, y=None, sample_weight=None, offset=None):
+            return self.fit(X, y, sample_weight).transform(X, offset)
+
+    X = np.arange(24).reshape(-1, 1)
+    weights = X[:, 0] + 1
+    offsets = 3 * weights
+    with config_context(enable_metadata_routing=True):
+        model = CombinedCenter() if combined_method else Center()
+        model.set_fit_request(sample_weight="training_weight")
+        model.set_transform_request(offset="training_offset")
+        model.set_score_request(weights="validation_weight")
+        search = _small_search(
+            GASearchCV, model, param_grid={"scale": Categorical([1])}, cv=GroupKFold(2)
+        ).set_fit_request(groups="batch")
+        pipeline = make_pipeline(search)
+        training = pipeline.fit_transform(
+            X,
+            X[:, 0],
+            batch=weights % 4,
+            training_weight=weights,
+            training_offset=offsets,
+            validation_weight=100 - X[:, 0],
+        )
+        expected = X - np.average(X[:, 0], weights=weights)
+        np.testing.assert_allclose(training, expected + offsets[:, None])
+        np.testing.assert_allclose(pipeline.transform(X), expected)
+        assert search.best_score_ == pytest.approx(np.mean(100 - X[:, 0]))
+
+
+@pytest.mark.parametrize("winner_requests_groups", [True, False])
+def test_transform_only_groups_are_validated_against_the_winner(winner_requests_groups):
+    from sklearn import config_context
+    from sklearn.base import BaseEstimator
+    from sklearn.model_selection import KFold
+
+    class Ungrouped:
+        def split(self, X, y=None):
+            yield from KFold(2).split(X, y)
+
+    class GroupColumn(BaseEstimator):
+        def fit(self, X, y=None):
+            self.n_features_in_ = X.shape[1]
+            return self
+
+        def transform(self, X, batch=None):
+            return X if batch is None else batch[:, None]
+
+        def fit_transform(self, X, y=None, batch=None):
+            return self.fit(X, y).transform(X, batch)
+
+    X = np.arange(20).reshape(-1, 1)
+    groups = X[:, 0] % 4
+    with config_context(enable_metadata_routing=True):
+        template = GroupColumn().set_transform_request(batch="groups")
+        winner = GroupColumn().set_transform_request(
+            batch="groups" if winner_requests_groups else False
+        )
+        search = _small_search(
+            GASearchCV,
+            make_pipeline(template),
+            param_grid={"groupcolumn": Categorical([winner])},
+            cv=Ungrouped(),
+            scoring=lambda estimator, X: 1.0,
+        )
+        pipeline = make_pipeline(search)
+        if winner_requests_groups:
+            np.testing.assert_array_equal(pipeline.fit_transform(X, groups=groups), groups[:, None])
+        else:
+            with pytest.raises(TypeError, match=r"fit_transform.*groups"):
+                pipeline.fit_transform(X, groups=groups)
 
 
 def test_column_transformer_clones_search_output_config_and_preserves_row_index():

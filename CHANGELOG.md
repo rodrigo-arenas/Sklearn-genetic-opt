@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- A `GASearchCV` transformer in a pipeline now uses the winning transformer's
+  `fit_transform` for training rows. This preserves cross-fitting in
+  `TargetEncoder` and prevents a row's label from entering its own training encoding.
+
 - `GASearchCV.set_output` configures transformers inside candidate pipelines,
   during finalist validation and on the refitted estimator. A searched
   transformer can now be used in a `ColumnTransformer` configured for

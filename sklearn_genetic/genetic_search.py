@@ -2254,7 +2254,28 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             to their requests. Sample-aligned parameters are sliced per CV
             fold. The final refit receives the estimator's fit parameters.
         """
+        return self._fit_search(X, y, callbacks, groups, fit_params)
 
+    @available_if(_search_estimator_has("transform"))
+    def fit_transform(self, X, y=None, callbacks=None, groups=None, **params):
+        """Search and return the refitted transformer's training representation."""
+        fit_params = params
+        if _routing_enabled() and (params or groups is not None):
+            router = self.get_metadata_routing()
+            if params:
+                fit_params = process_routing(router, "fit_transform", **params).candidate_cv.fit
+            if (
+                groups is not None
+                and not self._group_metadata_request(self.cv).fit.requests.get("groups")
+                and not router.consumes("fit", ["groups"])
+                and router.consumes("fit_transform", ["groups"])
+            ):
+                # Only the winner's training transformation requested the groups.
+                params = {**params, "groups": groups}
+                groups = None
+        return self._fit_search(X, y, callbacks, groups, fit_params, fit_transform_params=params)
+
+    def _fit_search(self, X, y, callbacks, groups, fit_params, *, fit_transform_params=None):
         self._clear_fit_details()
         _check_required_target(self.estimator, y)
         self.X_ = X
@@ -2273,6 +2294,8 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         checkpoint, context = self._prepare_checkpoint(optimizer)
         legacy_checkpoint = checkpoint if optimizer is None else None
         runtime = _restore_legacy_checkpoint(self, legacy_checkpoint)
+        if fit_transform_params is not None and not self.refit:
+            raise ValueError("fit_transform requires refitting the winning transformer")
         restored_adapter_state = runtime.get("adapter_state")
         if optimizer is None:
             _validate_search_counts(self, "DEAP")
@@ -2369,10 +2392,16 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
             best_estimator = self._candidate_estimator(self.best_params_)
 
-            _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
             targets = self._target_args(self.y_)
+            if fit_transform_params is None:
+                _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
             with self._measure_refit():
-                best_estimator.fit(self.X_, *targets, **refit_params)
+                if fit_transform_params is None:
+                    best_estimator.fit(self.X_, *targets, **refit_params)
+                else:
+                    transformed = self._fit_transform_winner(
+                        best_estimator, targets, fit_transform_params
+                    )
 
             self.best_estimator_ = self.estimator_ = best_estimator
         else:
@@ -2396,7 +2425,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             for k, candidate in enumerate(hof_candidates[: self.keep_top_k])
         }
 
-        return self
+        return self if fit_transform_params is None else transformed
 
     @property
     def feature_names_in_(self):
@@ -2459,6 +2488,39 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             scorer=scorer, method_mapping=MethodMapping().add(caller="score", callee="score")
         )
 
+    @staticmethod
+    def _add_fit_transform_winner(router, estimator):
+        methods = (
+            ("fit_transform",)
+            if callable(getattr(estimator, "fit_transform", None))
+            else ("fit", "transform")
+        )
+        mapping = MethodMapping()
+        for method in methods:
+            mapping.add(caller="fit_transform", callee=method)
+        return router.add(winner=estimator, method_mapping=mapping)
+
+    def _fit_transform_winner(self, estimator, targets, params):
+        if _routing_enabled() and (params or self.groups_ is not None):
+            router = self._add_fit_transform_winner(
+                MetadataRouter(owner=type(self).__name__), estimator
+            )
+            # CV-only metadata was consumed when evaluating candidates. Every
+            # remaining key must be understood by the actual winning transformer.
+            winner_only = {
+                key: value for key, value in params.items() if key not in self._fit_params
+            }
+            router.validate_metadata(method="fit_transform", params=winner_only)
+            if self.groups_ is not None and self._route_candidate_groups:
+                params = {**params, "groups": self.groups_}
+            routed = router.route_params(caller="fit_transform", params=params).winner
+        else:
+            routed = {"fit_transform": params, "fit": params, "transform": {}}
+        if callable(getattr(estimator, "fit_transform", None)):
+            return estimator.fit_transform(self.X_, *targets, **routed["fit_transform"])
+        estimator.fit(self.X_, *targets, **routed["fit"])
+        return estimator.transform(self.X_, **routed["transform"])
+
     def get_metadata_routing(self):
         """Expose fit, scoring and prediction requests to parent estimators."""
         # BaseSearchCV already advertises the search splitter's requests.
@@ -2471,6 +2533,15 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             # fit passes the aliased groups to both splitters. A concurrent
             # request from cv would also claim the outer splitter's groups.
             router.add(splitter=None, method_mapping=MethodMapping())
+        if hasattr(self, "fit_transform"):
+            # Candidate CV uses ordinary fit and score. Only the final refit needs
+            # metadata requested specifically for the training transformation.
+            cv_router = router
+            router = get_routing_for_object(cv_router).add(
+                candidate_cv=cv_router,
+                method_mapping=MethodMapping().add(caller="fit_transform", callee="fit"),
+            )
+            self._add_fit_transform_winner(router, self.estimator)
         return self._add_predict_routing(router.add_self_request(request))
 
     @available_if(_search_estimator_has("predict"))

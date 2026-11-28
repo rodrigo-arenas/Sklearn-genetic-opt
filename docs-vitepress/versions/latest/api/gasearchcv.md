@@ -117,6 +117,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `fit(X, y=None, callbacks=None, groups=None, **fit_params)` | Run the genetic search |
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
 | `predict(X, **params)` | Predict using `best_estimator_`. For example, `mean, std = search.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request the parameter on the regressor using `set_predict_request(return_std=True)`. |
+| `fit_transform(X, y=None, **params)` | Run the search and obtain the training representation from the winner in one refit. Available when the search supports `transform`. |
 | `transform(X)` / `inverse_transform(X)` | Apply the corresponding method of the refitted transformer when it supports that operation |
 | `set_output(*, transform=None)` | Configure a wrapped estimator that supports `set_output` with refitting enabled. Pass `"pandas"`, `"polars"` or `"default"`. Omitting the argument keeps its current setting. |
 | `get_feature_names_out(input_features=None)` | Return output column names from the refitted estimator if it implements this method. `ColumnTransformer` uses these names when combining branches. |
@@ -129,6 +130,13 @@ target. The search raises a `ValueError` before evaluating candidates when a
 required target is missing. When the estimator accepts an omitted target,
 call `fit(X)`. CV, refit and `score(X)` omit the target.
 See [custom scoring without labels](../examples/unlabeled-outlier-scoring).
+
+Use `fit_transform(X_train, y_train)` to train downstream steps on the
+cross-fitted encodings produced by `TargetEncoder`. A scikit-learn
+`Pipeline` or `ColumnTransformer` calls this method for its training rows.
+Use `transform(X_test)` on new samples to apply the encoder fitted on the
+full training set. The search forwards metadata requested for the training
+transformation to the winner and evaluates candidates on their validation folds.
 
 To get a DataFrame from a `ColumnTransformer` with a searched transformer
 branch, call `column_transformer.set_output(transform="pandas")`. The search
