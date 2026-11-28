@@ -111,7 +111,7 @@ X_test_sel = X_test[:, mask]
 param_grid = {
     "sgd__alpha": Continuous(1e-6, 1e-2, distribution="log-uniform"),
     "sgd__l1_ratio": Continuous(0.0, 1.0),
-    "sgd__max_iter": Integer(500, 5000),
+    "sgd__max_iter": Integer(500, 5000, distribution="log-uniform"),
     "sgd__tol": Continuous(1e-6, 1e-2),
     "sgd__eta0": Continuous(1e-4, 1.0, distribution="log-uniform"),
     "sgd__n_iter_no_change": Integer(5, 50),
@@ -159,6 +159,8 @@ print("Best Parameters:", ga.best_params_)
 
 ## Key Points
 
+The pipeline parameter `sgd__max_iter` caps the number of training epochs. Log-uniform sampling gives a cap of 500–999 the same total probability as 1000–1999. The actual fit may finish earlier when the convergence criterion is met.
+
 - **Scale the features before optimization**: `SGDRegressor` is sensitive to the scale of the input features. Always apply `StandardScaler` before feature selection and hyperparameter tuning.
 - **Two-stage optimization**: First select informative features using `GAFeatureSelectionCV`, then tune the estimator using `GASearchCV`.
 - **Cross-validation metric**: The genetic algorithms optimize the model using `neg_root_mean_squared_error`.
@@ -166,6 +168,7 @@ print("Best Parameters:", ga.best_params_)
 
 ## See Also
 
+- [Compare uniform and log-uniform integer sampling on a fixed budget](../advanced/compare-integer-distributions)
 - [Tune for MAE](../metrics/mae) — MAE as alternative metric
 - [Tune for RMSE](../metrics/rmse) — custom RMSE scorer
 - [LightGBM Regressor](./lightgbm-regressor) — fastest training option

@@ -29,18 +29,18 @@ Recipes are short, copy-paste ready solutions to specific problems. Each recipe 
 | [Tune XGBClassifier](./classification/xgboost-classifier) | 9 params, CPU oversubscription fix, `n_jobs=1` |
 | [Tune LGBMClassifier](./classification/lightgbm-classifier) | `num_leaves`/`max_depth` interaction |
 | [Tune CatBoostClassifier](./classification/catboost-classifier) | Categorical columns, `bagging_temperature` |
-| [Tune HistGradientBoostingClassifier](./classification/histgbm-classifier) | Fast sklearn GBM, `max_leaf_nodes` |
+| [Tune HistGradientBoostingClassifier](./classification/histgbm-classifier) | Sample `max_leaf_nodes` on a log scale for histogram gradient boosting |
 | [Tune ExtraTreesClassifier](./classification/extra-trees-classifier) | High variance vs RF, `max_features` |
 
 ## Regression
 
 | Recipe | What it solves |
 |--------|---------------|
-| [Tune RandomForestRegressor](./regression/random-forest-regressor) | `min_samples_leaf` vs `min_samples_split`, MAE scoring |
+| [Tune RandomForestRegressor](./regression/random-forest-regressor) | Tune forest smoothness with log-uniform `min_samples_leaf` and MAE scoring |
 | [Tune XGBRegressor](./regression/xgboost-regressor) | Regression with custom `eval_metric` |
 | [Tune LGBMRegressor](./regression/lightgbm-regressor) | RMSE scoring, `min_child_samples` |
 | [Tune CatBoostRegressor](./regression/catboost-regressor) | Regression with ordered boosting |
-| [Tune SGDRegressor](./regression/sgd-regressor) | `learning_rate`/`eta0` interaction, log-uniform |
+| [Tune SGDRegressor](./regression/sgd-regressor) | Tune the learning rate and a log-uniform epoch cap inside a pipeline |
 | [Tune ElasticNet](./regression/elasticnet) | `l1_ratio`/`alpha` interaction, log-uniform |
 
 ## Feature Selection
