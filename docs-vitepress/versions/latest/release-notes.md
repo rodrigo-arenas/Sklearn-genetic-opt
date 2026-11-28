@@ -59,10 +59,11 @@ with positive probability. Explicit warm starts can still supply zero-weight
 values. With positive `offspring_diversity_retries`, DEAP can try another
 parameter when mutation repeats a candidate. With caching, its single-child
 mu/lambda algorithms can retain an already-generated, unscored crossover
-sibling. In matched tree searches mutation explored 239 distinct configurations
-in 240 uncached evaluations, up from 235. Sibling preference removed one cache
-hit and preserved every paired holdout score. These experiments did not show
-a consistent improvement in predictive quality.
+sibling in multi-parameter searches. Across two tree datasets and five seeds,
+the sum of distinct configurations per search rose from 235 to 239 for
+mutation, with 240 uncached evaluations per strategy. Sibling preference
+removed one cache hit and preserved every paired holdout score. Predictive
+quality varied across experiments. See the [per-seed benchmark results](https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/benchmarks/PERFORMANCE_V2.md#retrying-discrete-hyperparameter-mutations).
 
 ### Documentation
 
