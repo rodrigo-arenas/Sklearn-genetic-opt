@@ -2441,9 +2441,13 @@ def test_wrong_criteria():
 
 
 @pytest.mark.parametrize("invalid", [None, SimpleNamespace(fit=None), StandardScaler])
-def test_wrong_estimator(invalid):
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_wrong_estimator(invalid, search_type):
+    params = (
+        {"param_grid": {"scale": Categorical([True, False])}} if search_type is GASearchCV else {}
+    )
     with pytest.raises(ValueError, match="estimator instance.*fit"):
-        GASearchCV(invalid, param_grid={"scale": Categorical([True, False])})
+        search_type(invalid, **params)
 
 
 @pytest.mark.parametrize("with_scorer", [False, True])

@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GAFeatureSelectionCV` can use clusterers and transformers to evaluate feature
+  subsets, including without labels. Supply a scorer for a transformer that
+  lacks a native score. The selector returns the original selected columns.
+
 - A feature-selection pipeline can impute missing values inside a
   `ColumnTransformer`. Each branch validates the columns it receives in
   each fold, including when the selector is used with `refit=False`.

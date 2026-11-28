@@ -24,7 +24,7 @@ from sklearn.model_selection import (
     check_cv,
     cross_validate,
 )
-from sklearn.base import is_classifier, is_regressor, BaseEstimator, MetaEstimatorMixin
+from sklearn.base import is_classifier, BaseEstimator, MetaEstimatorMixin
 from sklearn.pipeline import Pipeline
 
 try:
@@ -54,8 +54,9 @@ def _is_classifier(estimator):
     return _safe_estimator_check(is_classifier, estimator)
 
 
-def _is_regressor(estimator):
-    return _safe_estimator_check(is_regressor, estimator)
+def _check_estimator_instance(estimator):
+    if isinstance(estimator, type) or not callable(getattr(estimator, "fit", None)):
+        raise ValueError("Expected an estimator instance with a callable fit method.")
 
 
 def _is_outlier_detector(estimator):
@@ -204,9 +205,8 @@ def _check_required_target(estimator, y):
 def _feature_target_estimator(estimator):
     # Standard pipelines forward y to the final estimator. Older versions
     # omit some or all of its target shape tags on the pipeline itself.
-    while type(estimator) is Pipeline and estimator.steps:
-        estimator = estimator.steps[-1][1]
-    return estimator
+    last = _feature_pipeline_step(estimator, last=True)
+    return estimator if last is None else last
 
 
 class _SparseTargetRows:
@@ -224,32 +224,39 @@ def _feature_target_format(estimator):
     estimator = _feature_target_estimator(estimator)
     if validate_data is None:
         tags = _safe_tags(estimator)
+        family = getattr(estimator, "_estimator_type", None)
         matrix_required = tags["multioutput_only"]
         accepts_matrix = matrix_required or tags["multioutput"] or tags["multilabel"]
     else:
         tags = get_tags(estimator)
+        family = tags.estimator_type
         target = tags.target_tags
         matrix_required = not target.single_output or target.two_d_labels
         multilabel = tags.classifier_tags is not None and tags.classifier_tags.multi_label
         accepts_matrix = matrix_required or target.multi_output or multilabel
+    if family not in ("classifier", "regressor", "outlier_detector"):
+        # A transformer or clusterer may ignore y while a CV scorer uses all
+        # its outputs. Pass column vectors and matrices through to both.
+        return True, True
     return accepts_matrix, matrix_required
 
 
-def _feature_input_estimator(estimator):
-    """Find the first estimator that receives the raw feature columns."""
+def _feature_pipeline_step(estimator, *, last=False):
+    """Find the first or last active step, including inside nested pipelines."""
     if type(estimator) is not Pipeline:
         return estimator
-    for _, step in estimator.steps:
+    steps = reversed(estimator.steps) if last else estimator.steps
+    for _, step in steps:
         if step is None or isinstance(step, str):
             continue
-        first = _feature_input_estimator(step)
-        if first is not None:
-            return first
+        active = _feature_pipeline_step(step, last=last)
+        if active is not None:
+            return active
     return None
 
 
 def _check_feature_selection_input(estimator):
-    first = _feature_input_estimator(estimator)
+    first = _feature_pipeline_step(estimator)
     if first is None:
         return
     if validate_data is None:
@@ -628,13 +635,13 @@ class _FinalSelectionMixin:
     __metadata_request__fit = {"groups": WARN}
     ensemble_sample_weight = False  # Default for estimators serialized before this option.
 
-    def _configured_scorer(self):
+    def _configured_scorer(self, *, allow_none=False):
         if callable(self.scoring):
             return self.scoring, False
         if self.scoring is None and _is_outlier_detector(self.estimator):
             return _default_outlier_scorer, False
         if self.scoring is None or isinstance(self.scoring, str):
-            return check_scoring(self.estimator, self.scoring), False
+            return check_scoring(self.estimator, self.scoring, allow_none=allow_none), False
         return _check_multimetric_scoring(self.estimator, self.scoring), True
 
     def _set_search_scoring(self, checkpoint):
@@ -2255,8 +2262,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self._validate_final_selection_top_k()
         self._validate_optimization_settings()
 
-        if isinstance(self.estimator, type) or not callable(getattr(self.estimator, "fit", None)):
-            raise ValueError("Expected an estimator instance with a callable fit method.")
+        _check_estimator_instance(self.estimator)
 
         self.criteria_sign = _get_criteria_sign(self.criteria)
 
@@ -2883,7 +2889,9 @@ class GAFeatureSelectionCV(
     Parameters
     ----------
     estimator : estimator object, default=None
-        estimator object implementing 'fit'
+        A cloneable estimator implementing ``fit``. A clusterer or transformer
+        can evaluate feature subsets using its own ``score`` method or an
+        explicit scorer. ``transform`` returns the selected input columns.
         Template to clone for candidate evaluation and final refit. The supplied
         object is not fitted or modified; the fitted winner is ``best_estimator_``.
 
@@ -3426,15 +3434,7 @@ class GAFeatureSelectionCV(
         _validate_population_initializer(self.population_initializer, feature_selection=True)
         self._validate_optimization_settings()
 
-        # added new check for whether the estimator is compatible with scikit-learn
-        if not (
-            _is_classifier(self.estimator)
-            or _is_regressor(self.estimator)
-            or _is_outlier_detector(self.estimator)
-        ):
-            raise ValueError(
-                f"{self.estimator} is not a valid Sklearn classifier, regressor, or outlier detector"
-            )
+        _check_estimator_instance(self.estimator)
 
         self.criteria_sign = _get_criteria_sign(self.criteria)
 
@@ -3691,7 +3691,8 @@ class GAFeatureSelectionCV(
         y : array-like of shape (n_samples,) or (n_samples, n_outputs), \
             default=None
             Pass a target matrix for an estimator that supports multi-output
-            or multilabel targets. Omit y for unlabeled outlier detection.
+            or multilabel targets, or when a scorer uses multiple outputs.
+            Omit y for an unsupervised estimator and scorer.
         callbacks: list or callable
             One or a list of the callbacks methods available in
             :class:`~sklearn_genetic.callbacks`.
@@ -3900,7 +3901,7 @@ class GAFeatureSelectionCV(
     def _more_tags(self):
         tags = {"allow_nan": _allows_nan(self.estimator)}
         if validate_data is None:
-            first = _feature_input_estimator(self.estimator)
+            first = _feature_pipeline_step(self.estimator)
             if first is not None:
                 inputs = _safe_tags(first)
                 tags["allow_nan"] = (
@@ -3911,7 +3912,7 @@ class GAFeatureSelectionCV(
                     text_types = [kind for kind in ("categorical", "string") if kind in input_types]
                     tags["X_types"] = ["2darray", *text_types]
             target = _safe_tags(_feature_target_estimator(self.estimator))
-            tags["requires_y"] = _safe_tags(self.estimator, key="requires_y")
+            tags["requires_y"] = _requires_target(self.estimator)
             tags["multioutput"] = target["multioutput"]
             tags["multioutput_only"] = target["multioutput_only"]
             if self.refit:
@@ -3934,7 +3935,7 @@ class GAFeatureSelectionCV(
 
     def get_metadata_routing(self):
         """Expose metadata requests for fitting, feature selection and scoring."""
-        scorer, _ = self._configured_scorer()
+        scorer, _ = self._configured_scorer(allow_none=True)
         request = self._group_metadata_request(self.cv)
         if not self.refit:
             request.score.add_request(param="sample_weight", alias=False)
@@ -3954,7 +3955,7 @@ class GAFeatureSelectionCV(
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
         wrapped = get_tags(self.estimator)
-        first = _feature_input_estimator(self.estimator)
+        first = _feature_pipeline_step(self.estimator)
         inputs = (
             wrapped.input_tags
             if first is None or first is self.estimator
@@ -3971,7 +3972,7 @@ class GAFeatureSelectionCV(
         tags.input_tags.sparse = wrapped.input_tags.sparse and not self.preserve_dataframe
         tags.input_tags.categorical = inputs.two_d_array and inputs.categorical
         tags.input_tags.string = inputs.two_d_array and inputs.string
-        tags.target_tags.required = wrapped.target_tags.required
+        tags.target_tags.required = _requires_target(self.estimator)
         tags.target_tags.multi_output = target.multi_output
         tags.target_tags.single_output = target.single_output
         tags.target_tags.two_d_labels = target.two_d_labels
@@ -3985,7 +3986,11 @@ class GAFeatureSelectionCV(
         return "best_features_" in vars(self)
 
     def _supports_response(self, name):
-        if name == "score" and (self.scoring is not None or _is_outlier_detector(self.estimator)):
+        if name == "score" and (
+            hasattr(self, "scorer_")
+            or self.scoring is not None
+            or _is_outlier_detector(self.estimator)
+        ):
             return True
         return hasattr(getattr(self, "best_estimator_", self.estimator), name)
 
@@ -4066,7 +4071,7 @@ class GAFeatureSelectionCV(
                     if getattr(series.dtype, "na_value", None) is pd.NA:
                         values[series.isna().to_numpy(), col] = np.nan
                 return values
-        column_transformer = type(_feature_input_estimator(self.estimator)) is ColumnTransformer
+        column_transformer = type(_feature_pipeline_step(self.estimator)) is ColumnTransformer
         if (
             type(X) in (csc_matrix, csc_array)
             and X.nnz >= _CSC_TRANSFORM_MIN_ENTRIES

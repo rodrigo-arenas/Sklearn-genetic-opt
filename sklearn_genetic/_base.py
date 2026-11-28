@@ -568,16 +568,22 @@ class GeneticEstimatorMixin:
 
     @property
     def _fitted(self):
-        if not hasattr(self, "best_estimator_"):
+        if (
+            not self.refit
+            or not getattr(self, "history", None)
+            or not hasattr(self, "best_estimator_")
+        ):
             return False
+        if hasattr(self, "refit_time_"):
+            # Both searches publish the winner only after its refit succeeds.
+            # Stateless transformers need not expose fitted attributes.
+            return True
+        # Older saved results may predate the recorded refit time.
         try:
             check_is_fitted(self.best_estimator_)
-            is_fitted = True
         except NotFittedError:
-            is_fitted = False
-
-        has_history = hasattr(self, "history") and bool(self.history)
-        return all([is_fitted, has_history, self.refit])
+            return False
+        return True
 
     def __getitem__(self, index):
         check_is_fitted(self, "history")

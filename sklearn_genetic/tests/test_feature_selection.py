@@ -2246,25 +2246,116 @@ def test_wrong_criteria():
     assert str(excinfo.value) == "Criteria must be one of ['max', 'min'], got maximization instead"
 
 
-def test_wrong_estimator():
-    clf = KMeans()
-    generations = 8
-    with pytest.raises(Exception) as excinfo:
-        evolved_estimator = GAFeatureSelectionCV(
-            clf,
-            cv=3,
-            scoring="accuracy",
-            population_size=5,
-            generations=generations,
-            tournament_size=3,
-            elitism=False,
-            verbose=False,
-            criteria="maximization",
-        )
-    assert (
-        str(excinfo.value)
-        == "KMeans() is not a valid Sklearn classifier, regressor, or outlier detector"
+@pytest.mark.parametrize("backend", ["deap", "scipy", "nevergrad", "cmaes", "pymoo"])
+def test_unlabeled_cluster_selection_scores_and_predicts_on_selected_columns(backend):
+    from sklearn.datasets import make_blobs
+    from sklearn.model_selection import KFold
+
+    if backend != "deap":
+        pytest.importorskip(backend)
+    X, _ = make_blobs(n_samples=72, n_features=4, centers=3, random_state=17)
+    train, held_out = X[:-12], X[-12:]
+    cv = KFold(3, shuffle=True, random_state=17)
+    clusterer = KMeans(n_clusters=3, n_init=1, random_state=17)
+    selector = GAFeatureSelectionCV(
+        clusterer,
+        optimizer_backend=backend,
+        cv=cv,
+        population_size=6,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        final_selection=True,
+        final_selection_cv=2,
+        verbose=False,
+        error_score="raise",
+    ).fit(train)
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(clusterer, train[:, mask], cv=cv, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(3)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    reference = clone(clusterer).fit(train[:, mask])
+    np.testing.assert_array_equal(selector.predict(held_out), reference.predict(held_out[:, mask]))
+    assert selector.score(held_out) == pytest.approx(reference.score(held_out[:, mask]))
+    np.testing.assert_array_equal(selector.transform(held_out), held_out[:, mask])
+
+
+def test_nested_supervised_preprocessor_retains_its_target_contract():
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+    from sklearn.pipeline import Pipeline
+
+    def metric(fitted, X, y):
+        return fitted[0].score(X, y)
+
+    X, y = load_iris(return_X_y=True)
+    pipeline = make_pipeline(LinearDiscriminantAnalysis(), Pipeline([("disabled", "passthrough")]))
+    selector = GAFeatureSelectionCV(
+        pipeline,
+        scoring=metric,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
     )
+    outer = GASearchCV(selector, param_grid={"max_features": Integer(1, 3)}, scoring=metric)
+    with pytest.raises(ValueError, match="GAFeatureSelectionCV requires y"):
+        outer.fit(X)
+    selector.fit(X, y)
+    mask = selector.get_support()
+    expected = cross_val_score(pipeline, X[:, mask], y, cv=2, scoring=metric, error_score="raise")
+    assert selector.best_score_ == pytest.approx(expected.mean())
+
+
+@pytest.mark.parametrize("terminal", [None, "passthrough"])
+@pytest.mark.parametrize("refit", [False, True])
+def test_transformer_objective_selects_inputs_for_a_regression_pipeline(terminal, refit):
+    from sklearn import config_context
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import Pipeline
+
+    def held_out_variance(preprocessor, X, y):
+        return np.average(preprocessor.transform(X).var(axis=1), weights=np.abs(y[:, 1]) + 1)
+
+    X, y = load_diabetes(return_X_y=True)
+    X, y = X[:72], np.column_stack((y[:72], -y[:72]))
+    preprocessing = Pipeline([("scale", StandardScaler()), ("optional", terminal)])
+    selector = GAFeatureSelectionCV(
+        preprocessing,
+        scoring=held_out_variance,
+        cv=2,
+        refit=refit,
+        max_features=3,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    pipeline = make_pipeline(selector, Ridge()).fit(X[:-12], y[:-12])
+    mask = selector.get_support()
+    expected = cross_val_score(
+        preprocessing, X[:-12, mask], y[:-12], cv=2, scoring=held_out_variance, error_score="raise"
+    )
+    assert selector.best_score_ == pytest.approx(expected.mean())
+    reference = Ridge().fit(X[:-12, mask], y[:-12])
+    np.testing.assert_allclose(pipeline.predict(X[-12:]), reference.predict(X[-12:, mask]))
+    assert not hasattr(selector, "predict")
+    if refit:
+        fitted = clone(preprocessing).fit(X[:-12, mask], y[:-12])
+        expected = held_out_variance(fitted, X[-12:, mask], y[-12:])
+        selector.set_params(scoring=None)
+        with config_context(enable_metadata_routing=True):
+            selector.set_score_request(sample_weight=True)
+            assert make_pipeline(selector).score(X[-12:], y[-12:]) == pytest.approx(expected)
+        with pytest.raises(TypeError, match="scor"):
+            selector.fit(X[:-12], y[:-12])
+    else:
+        assert not hasattr(selector, "score")
 
 
 def test_wrong_get_item():

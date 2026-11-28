@@ -47,7 +47,7 @@ GAFeatureSelectionCV(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `optimizer_backend` | str or callable, keyword-only | `"deap"` | Select `"deap"`, `"scipy"`, `"nevergrad"`, `"cmaes"`, `"pymoo"` or a plugin. See [backend settings and limits](./optimizer-backends) and the [tutorial](../tutorials/optimizer-backends). |
-| `estimator` | estimator | — | A scikit-learn estimator with a `fit` method |
+| `estimator` | estimator | — | A cloneable estimator with `fit`, including classifiers, regressors, clusterers and transformers. Supply `scoring` when it has no default score. |
 | `cv` | int, CV splitter, iterable or `None` | `3` | Cross-validation strategy, including for [outlier detection](../guide/outliers#choose-validation-folds). See [explicit fold validation](../tutorials/optimizer-backends#validate-explicit-cv-splits). |
 | `scoring` | str, callable, list, tuple or dict | `None` | Metric(s) to evaluate. `None` uses default scoring. A standalone callable returns one numeric score per fold. Use [named scorers](../guide/multi-metric) for multiple metrics. |
 | `refit` | bool, str or callable | `True` | Refit the selected mask. With multiple metrics, pass a metric name or a [refit function](../guide/advanced-optimizer-control#choose-a-refit-candidate-with-a-function) and `objective_metric`. |
@@ -399,6 +399,59 @@ print("Selected mask's CV accuracy:", round(selector.best_score_, 4))
 print("Test accuracy:", round(selector.score(X_test, y_test), 4))
 print(selector.cv_results_dataframe(columns=["n_features", "mean_test_score"], top_k=5))
 ```
+
+## Select columns for clustering
+
+Use a metric that compares feature subsets on held-out rows. This example
+scores the separation of three clusters using the labels predicted by a
+`KMeans` fitted on each training fold. Each validation fold must have at
+least two predicted clusters and more observations than predicted clusters.
+
+```python
+from sklearn.cluster import KMeans
+from sklearn.datasets import make_blobs
+from sklearn.metrics import silhouette_score
+from sklearn.model_selection import train_test_split
+from sklearn_genetic import GAFeatureSelectionCV
+
+X, _ = make_blobs(
+    n_samples=150,
+    centers=[[-4, -4, -4], [0, 0, 0], [4, 4, 4]],
+    cluster_std=0.5,
+    random_state=17,
+)
+train, test = train_test_split(X, random_state=17)
+
+
+def cluster_separation(estimator, X, y=None):
+    return silhouette_score(X, estimator.predict(X))
+
+
+selector = GAFeatureSelectionCV(
+    KMeans(n_clusters=3, n_init=5, random_state=17),
+    scoring=cluster_separation,
+    cv=3,
+    population_size=6,
+    generations=1,
+    random_state=17,
+    n_jobs=1,
+    verbose=False,
+).fit(train)
+
+print(selector.get_support(indices=True))
+print(selector.score(test))
+```
+
+With `scoring=None`, `KMeans.score` returns the negative sum of squared
+distances to the fitted cluster centers. Its magnitude depends on the feature
+scales and the number of selected columns. A transformer can use a callable
+scorer in the same way. When the scorer needs targets, pass `y` to `fit`
+and `score`. The selector slices sample-aligned targets by fold and preserves
+the output columns of a matrix target.
+
+`selector.transform(test)` returns the selected input columns. To obtain
+distances to the cluster centers, call
+`selector.best_estimator_.transform(selector.transform(test))`.
 
 ## Use the selector in a pipeline without refitting
 

@@ -390,17 +390,20 @@ Post-fit plots read generation history, candidate records or fitted results, dep
 
 ## Unsupported Estimator Type
 
-**`... is not a valid Sklearn classifier, regressor, or outlier detector`**
+**`Expected an estimator instance with a callable fit method.`**
 
-`GAFeatureSelectionCV` uses a classifier, regressor or outlier detector to
-evaluate feature subsets. To tune a transformer's own hyperparameters, use
+Instantiate the estimator before passing it to either search. A transformer
+without a default score needs an explicit scorer that evaluates the fitted
+transformer on validation rows. See
+[feature selection for clustering](../api/gafeatureselectioncv#select-columns-for-clustering).
+To tune a transformer's own hyperparameters, use
 the [preprocessing search example](../api/gasearchcv#tune-a-preprocessing-step).
 
 ```python
 from sklearn_genetic import GAFeatureSelectionCV
+from sklearn.cluster import KMeans
 
-selector = GAFeatureSelectionCV(estimator=clf, cv=3, scoring="accuracy")
-selector.fit(X, y)
+selector = GAFeatureSelectionCV(estimator=KMeans(n_clusters=3, random_state=17), cv=3)
 ```
 
 ## Optional Dependencies
