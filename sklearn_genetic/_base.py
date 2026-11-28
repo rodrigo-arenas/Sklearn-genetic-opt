@@ -276,6 +276,7 @@ class GeneticEstimatorMixin:
             "feature_names_in_",
             "_preserved_dataframe_",
             "_object_feature_values_",
+            "_mask_fit_metadata",
             "history",
             "cv_results_",
             "scorer_",

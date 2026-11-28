@@ -1729,6 +1729,211 @@ def test_pipeline_with_ungrouped_selector_allows_outer_group_kfold():
         assert set(groups[train]).isdisjoint(groups[test])
 
 
+@pytest.fixture
+def validation_pipeline_options():
+    from sklearn.pipeline import Pipeline
+
+    return {"transform_input": ["X_val"]} if "transform_input" in Pipeline([]).get_params() else {}
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_feature_masks_follow_validation_metadata_through_pipeline(
+    named, tmp_path, validation_pipeline_options
+):
+    from sklearn import config_context
+    from joblib import parallel_config
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    external = "X_val" in HistGradientBoostingClassifier().get_metadata_routing().fit.requests
+    X, y = load_iris(return_X_y=True, as_frame=named)
+    train, validation, target, validation_y = train_test_split(
+        X, y, test_size=0.25, random_state=11, stratify=y
+    )
+
+    def columns(data, mask):
+        return data.iloc[:, mask] if named else data[:, mask]
+
+    with config_context(enable_metadata_routing=True):
+        learner = HistGradientBoostingClassifier(
+            max_iter=4, early_stopping=True, min_samples_leaf=4, random_state=11
+        )
+        if external:
+            learner = learner.set_fit_request(X_val="validation" if named else True, y_val=True)
+        estimator = make_pipeline(
+            StandardScaler(),
+            learner,
+            memory=str(tmp_path) if named else None,
+            **validation_pipeline_options,
+        )
+        selector = GAFeatureSelectionCV(
+            estimator,
+            cv=2,
+            population_size=4,
+            generations=0,
+            max_features=2,
+            final_selection=True,
+            final_selection_cv=3,
+            final_selection_top_k=2,
+            n_jobs=2 if external and not named else 1,
+            parallel_backend="population",
+            random_state=11,
+            preserve_dataframe=named,
+            verbose=False,
+            error_score="raise",
+        )
+
+        def validation_params(data):
+            key = "validation" if named else "X_val"
+            return {key: data, "y_val": validation_y} if external else {}
+
+        # Population workers receive a serialized selector when a process backend is active.
+        with parallel_config(backend="loky", inner_max_num_threads=1, idle_worker_timeout=1):
+            selector.fit(train, target, **validation_params(validation))
+
+        def native_scores(mask, cv):
+            return cross_val_score(
+                estimator,
+                columns(train, mask),
+                target,
+                cv=cv,
+                error_score="raise",
+                params=validation_params(columns(validation, mask)),
+            )
+
+        for row, mask in enumerate(selector.cv_results_["features"]):
+            actual = [selector.cv_results_[f"split{i}_test_score"][row] for i in range(2)]
+            np.testing.assert_allclose(actual, native_scores(mask, 2))
+        for candidate in selector.final_selection_results_["candidates"]:
+            mask = np.asarray(candidate["params"]["features"], dtype=bool)
+            np.testing.assert_allclose(candidate["cv_scores"], native_scores(mask, 3))
+        mask = selector.get_support()
+        reduced = columns(validation, mask)
+        native = clone(estimator).fit(columns(train, mask), target, **validation_params(reduced))
+        np.testing.assert_allclose(
+            selector.predict_proba(validation), native.predict_proba(reduced)
+        )
+        np.testing.assert_allclose(
+            selector.best_estimator_[-1].validation_score_, native[-1].validation_score_
+        )
+
+
+def test_validation_feature_mask_is_local_to_the_routed_recipient(validation_pipeline_options):
+    from sklearn import config_context
+    from sklearn.pipeline import Pipeline
+
+    class ExternalDataClassifier(DummyClassifier):
+        def fit(self, X, y, *, X_val, reference):
+            self.projected_ = X_val
+            self.reference_ = reference
+            for matrix in X_val:
+                if validation_pipeline_options and np.shape(matrix)[1] != X.shape[1]:
+                    raise ValueError("Validation matrix must use the training features")
+            return super().fit(X, y)
+
+    def reference_width(y_true, y_pred, reference):
+        return reference[0].shape[1]
+
+    X, y = load_iris(return_X_y=True)
+    reference = (sparse.coo_matrix(X[:7]), X[-8:].tolist())
+    with config_context(enable_metadata_routing=True):
+        classifier = ExternalDataClassifier().set_fit_request(
+            X_val="external", reference="external"
+        )
+        pipeline = make_pipeline(FunctionTransformer(), classifier, **validation_pipeline_options)
+        scorer = make_scorer(reference_width).set_score_request(reference="external")
+        selector = GAFeatureSelectionCV(
+            pipeline,
+            scoring=scorer,
+            cv=2,
+            population_size=4,
+            generations=0,
+            max_features=2,
+            n_jobs=1,
+            random_state=11,
+            verbose=False,
+            error_score="raise",
+        ).fit(X, y, external=reference)
+    assert selector.best_score_ == X.shape[1]
+    assert type(selector.best_estimator_) is Pipeline
+    fitted = selector.best_estimator_[-1]
+    mask = selector.get_support() if validation_pipeline_options else slice(None)
+    np.testing.assert_array_equal(fitted.projected_[0].toarray(), X[:7, mask])
+    np.testing.assert_array_equal(fitted.projected_[1], X[-8:, mask])
+    np.testing.assert_array_equal(fitted.reference_[0].toarray(), X[:7])
+    np.testing.assert_array_equal(fitted.reference_[1], X[-8:])
+
+
+@pytest.mark.parametrize("declared", ["X_val", "sample_weight"])
+def test_unused_validation_input_preserves_native_pipeline_for_scoring(
+    validation_pipeline_options, declared
+):
+    from sklearn import config_context
+    from sklearn.pipeline import Pipeline
+
+    if validation_pipeline_options:
+        validation_pipeline_options = {"transform_input": [declared]}
+
+    def score_native(estimator, X, y):
+        assert type(estimator) is Pipeline
+        return estimator.score(X, y)
+
+    X, y = load_iris(return_X_y=True)
+    with config_context(enable_metadata_routing=True):
+        pipeline = make_pipeline(
+            DummyClassifier().set_fit_request(sample_weight=True),
+            **validation_pipeline_options,
+        )
+        search = GAFeatureSelectionCV(
+            pipeline,
+            scoring=score_native,
+            max_features=2,
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            verbose=False,
+            error_score="raise",
+        ).fit(X, y, sample_weight=np.ones(y.shape))
+    assert np.isfinite(search.best_score_)
+
+
+def test_unset_pipeline_metadata_uses_fold_error_score(validation_pipeline_options):
+    from sklearn import config_context
+    from sklearn.exceptions import UnsetMetadataPassedError
+
+    X, y = load_iris(return_X_y=True)
+    with config_context(enable_metadata_routing=True):
+        # The classifier requests weights, while the scaler has an unset request.
+        pipeline = make_pipeline(
+            StandardScaler(),
+            DummyClassifier().set_fit_request(sample_weight=True),
+            **validation_pipeline_options,
+        )
+        selector = GAFeatureSelectionCV(
+            pipeline,
+            cv=2,
+            max_features=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            refit=False,
+            verbose=False,
+            error_score=np.nan,
+        )
+        params = {"sample_weight": X.copy()}
+        with pytest.raises(ValueError) as native:
+            cross_validate(pipeline, X, y, cv=2, params=params)
+        if isinstance(native.value, UnsetMetadataPassedError):
+            with pytest.raises(UnsetMetadataPassedError, match="not explicitly set"):
+                selector.fit(X, y, **params)
+        else:
+            with pytest.warns(FitFailedWarning, match="not explicitly set"):
+                with pytest.raises(ValueError, match="All search candidates failed to fit"):
+                    selector.fit(X, y, **params)
+
+
 def test_external_validation_routes_feature_selector_fit_and_score_metadata():
     from sklearn import config_context
 

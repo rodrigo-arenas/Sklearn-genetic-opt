@@ -420,6 +420,49 @@ print("Test accuracy:", round(selector.score(X_test, y_test), 4))
 print(selector.cv_results_dataframe(columns=["n_features", "mean_test_score"], top_k=5))
 ```
 
+## Use external validation data for early stopping
+
+With scikit-learn 1.7 or later, a histogram gradient boosting model can use a
+separate validation set for early stopping. Enable metadata routing and list
+`X_val` in the wrapped pipeline's `transform_input`. Pass all original
+columns to the selector. Each candidate and finalist uses its own feature
+mask on the validation matrix, then transforms it with preprocessing fitted
+on that fold's training rows. The final refit uses the winning mask.
+
+```python
+from sklearn import config_context
+from sklearn.datasets import load_iris
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn_genetic import GAFeatureSelectionCV
+
+X, y = load_iris(return_X_y=True)
+train, test, target, test_y = train_test_split(X, y, stratify=y, random_state=11)
+train, validation, target, validation_y = train_test_split(
+    train, target, test_size=0.2, stratify=target, random_state=12
+)
+with config_context(enable_metadata_routing=True):
+    model = HistGradientBoostingClassifier(
+        early_stopping=True, max_iter=30, random_state=11
+    ).set_fit_request(X_val=True, y_val=True)
+    pipeline = make_pipeline(StandardScaler(), model, transform_input=["X_val"])
+    selector = GAFeatureSelectionCV(
+        pipeline, cv=2, population_size=4, generations=0, max_features=2,
+        n_jobs=1, random_state=11, verbose=False,
+    ).fit(train, target, X_val=validation, y_val=validation_y)
+
+print(selector.score(test, test_y))
+```
+
+The same feature selection applies to other two-dimensional inputs named in
+`Pipeline.transform_input` starting with scikit-learn 1.6. If a step requests
+a validation matrix under an alias, put the step's parameter name in
+`transform_input` and pass the alias to `fit`. Other recipients of the alias
+keep their original metadata. Scikit-learn applies its usual fold row slicing
+to fit parameters whose length matches the training set.
+
 ## Select columns for clustering
 
 Use a metric that compares feature subsets on held-out rows. This example

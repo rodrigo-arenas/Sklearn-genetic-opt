@@ -112,7 +112,7 @@ from sklearn.utils.validation import (
     column_or_1d,
 )
 from sklearn.metrics import check_scoring
-from sklearn.exceptions import FitFailedWarning, NotFittedError
+from sklearn.exceptions import FitFailedWarning, NotFittedError, UnsetMetadataPassedError
 from sklearn.metrics._scorer import _MultimetricScorer, _check_multimetric_scoring
 from sklearn.model_selection._search import BaseSearchCV
 
@@ -379,6 +379,54 @@ def _raw_feature_input(X, *, finite):
                         return raw
         return array
     return X
+
+
+def _metadata_feature_matrix(value, width):
+    matrix = np.asarray(value, dtype=object) if isinstance(value, list) else value
+    shape = getattr(matrix, "shape", ())
+    return matrix if len(shape) == 2 and shape[1] == width else None
+
+
+def _select_metadata_columns(value, mask):
+    # Pipeline accepts a tuple of separate validation matrices.
+    if isinstance(value, tuple):
+        return tuple(_select_metadata_columns(item, mask) for item in value)
+    matrix = _metadata_feature_matrix(value, mask.size)
+    if matrix is None:
+        return value
+    if isinstance(value, list):
+        return matrix[:, mask].tolist()
+    if issparse(matrix) and matrix.format not in ("csr", "csc"):
+        matrix = matrix.tocsr()
+    return _safe_indexing(matrix, mask, axis=1)
+
+
+class _FeatureMetadataPipeline(Pipeline):
+    """Project declared feature metadata after routing has resolved each recipient's aliases."""
+
+    _feature_mask = None
+
+    def __sklearn_clone__(self):
+        candidate = super().__sklearn_clone__()
+        candidate._feature_mask = self._feature_mask
+        return candidate
+
+    def _get_metadata_for_step(self, *, step_idx, step_params, all_params):
+        if self._feature_mask is not None and self.transform_input and step_params:
+            step_params = {
+                method: {
+                    name: (
+                        _select_metadata_columns(value, self._feature_mask)
+                        if name in self.transform_input
+                        else value
+                    )
+                    for name, value in requested.items()
+                }
+                for method, requested in step_params.items()
+            }
+        return super()._get_metadata_for_step(
+            step_idx=step_idx, step_params=step_params, all_params=all_params
+        )
 
 
 def _check_object_infinity(X):
@@ -1178,7 +1226,9 @@ class _FinalSelectionMixin:
             X = self.X_
         else:
             # As in feature search, cross_validate clones the template for each fold.
-            X = self._select_feature_columns(np.asarray(params["features"], dtype=bool))
+            mask = np.asarray(params["features"], dtype=bool)
+            local_estimator = self._feature_estimator(local_estimator, mask)
+            X = self._select_feature_columns(mask)
 
         self.fit_counts_["finalist_cv_calls"] += 1
         cv_results = self._cross_validate_candidate(
@@ -3645,6 +3695,48 @@ class GAFeatureSelectionCV(
             **self._constant_cv_scores(np.nan, self.n_splits_, self.return_train_score),
         }
 
+    def _has_feature_metadata(self):
+        estimator = self.estimator
+        if (
+            type(estimator) is not Pipeline
+            or not getattr(estimator, "transform_input", None)
+            or not _routing_enabled()
+            or (not self._fit_params and self.groups_ is None)
+        ):
+            return False
+        metadata = self._fit_params
+        if self.groups_ is not None and getattr(self, "_route_candidate_groups", True):
+            metadata = {**metadata, "groups": self.groups_}
+        router = estimator.get_metadata_routing()
+        matrices = {}
+        for name in router.consumes("fit", metadata):
+            value = metadata[name]
+            parts = value if isinstance(value, tuple) else (value,)
+            if any(_metadata_feature_matrix(part, self.n_features) is not None for part in parts):
+                matrices[name] = value
+        if not matrices:
+            return False
+        try:
+            routed = router.route_params(caller="fit", params=matrices)
+        except UnsetMetadataPassedError:
+            # Native fold fitting applies error_score to a pipeline with an unset request.
+            return False
+        return any(
+            name in estimator.transform_input
+            for methods in routed.values()
+            for inputs in methods.values()
+            for name in inputs
+        )
+
+    def _feature_estimator(self, estimator, mask):
+        if not getattr(self, "_mask_fit_metadata", False) or mask.all():
+            return estimator
+        candidate = _FeatureMetadataPipeline(**estimator.get_params(deep=False))
+        # Preserve sklearn's per-instance configuration, including callbacks.
+        vars(candidate).update(vars(estimator))
+        candidate._feature_mask = mask
+        return candidate
+
     def _select_feature_columns(self, mask):
         if self.preserve_dataframe:
             return self.X_.iloc[:, mask]
@@ -3681,11 +3773,8 @@ class GAFeatureSelectionCV(
         # its own candidate estimator.
         local_estimator = self.estimator if self.log_config is None else clone(self.estimator)
 
-        # Use standard cross_validate for all estimator types. Only X is
-        # feature-sliced; fit params such as sample_weight stay aligned to
-        # samples and are sliced per CV fold by scikit-learn.
         cv_results = self._cross_validate_candidate(
-            local_estimator,
+            self._feature_estimator(local_estimator, bool_individual),
             self._select_feature_columns(bool_individual),
             self._cv_splits,
             n_jobs=n_jobs,
@@ -3829,9 +3918,11 @@ class GAFeatureSelectionCV(
             Parameters for candidate and finalist cross-validation and final
             refit, such as ``sample_weight``. With metadata routing enabled,
             scikit-learn routes them to the estimator and scorers according
-            to their requests. Only ``X`` is sliced by feature, and
-            sample-aligned parameters are sliced per CV fold. The final
-            refit receives the estimator's fit parameters.
+            to their requests. For a pipeline with ``transform_input``,
+            full-width validation matrices requested under the listed names
+            receive the candidate's feature mask before preprocessing.
+            Scikit-learn slices sample-aligned parameters by fold. The final
+            refit applies the winning mask.
         """
 
         self._clear_fit_details()
@@ -3958,6 +4049,8 @@ class GAFeatureSelectionCV(
         self._set_search_scoring(checkpoint)
 
         self._set_search_splits(checkpoint, optimizer, runtime)
+        if self._has_feature_metadata():
+            self._mask_fit_metadata = True
 
         _restore_search_rngs(runtime.get("rng_state"))
         self.criteria_sign = _get_criteria_sign(self.criteria)
@@ -4018,10 +4111,12 @@ class GAFeatureSelectionCV(
 
             _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
             targets = self._target_args(self.y_)
+            trainer = self._feature_estimator(best_estimator, best_features)
             with self._measure_refit():
-                best_estimator.fit(
-                    self._select_feature_columns(best_features), *targets, **refit_params
-                )
+                trainer.fit(self._select_feature_columns(best_features), *targets, **refit_params)
+            if trainer is not best_estimator:
+                # Return the original pipeline type with the fitted, possibly cached steps.
+                best_estimator.steps = trainer.steps
 
             self.best_estimator_ = self.estimator_ = best_estimator
 

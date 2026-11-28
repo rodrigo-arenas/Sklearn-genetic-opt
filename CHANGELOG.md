@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GAFeatureSelectionCV` applies candidate, finalist and refit feature masks to
+  validation matrices declared in a pipeline's `transform_input`. Early stopping
+  can use the same selected columns and fitted preprocessing as training.
+
 - Feature selection recognizes a leading `FunctionTransformer()` in a pipeline.
   Encoders receive the original categories and imputers can handle missing
   values inside each fold, including in nested pipelines.
