@@ -370,6 +370,10 @@ print(selector.cv_results_dataframe(columns=["n_features", "mean_test_score"], t
 Set `refit=False` when the next pipeline step trains the final predictor.
 The selector uses cross-validation to choose the columns. The final step
 fits on those columns from the full training set.
+With the selector as its last step, the pipeline exposes `transform`. You
+can also call `get_feature_names_out` when the preceding steps supply feature
+names. Add a classifier or regressor after the selector to call `predict` and
+`score` on that pipeline.
 
 For repeated observations, use a splitter such as `GroupKFold` to keep
 each group together during feature selection. With metadata routing enabled,

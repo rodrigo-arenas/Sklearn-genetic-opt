@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- A pipeline ending in `GAFeatureSelectionCV(refit=False)` now exposes the
+  selector's transformation methods and leaves prediction and scoring to a
+  downstream estimator. Capability checks work before and after fitting.
+
 - With `scoring=None`, a refitted `GASearchCV` routes evaluation metadata to
   the winning estimator. A pipeline can pass held-out sample weights when the
   search replaces its final regressor with one that requests them.

@@ -97,7 +97,6 @@ from sklearn.utils.validation import (
     check_is_fitted,
     column_or_1d,
 )
-from sklearn.feature_selection._from_model import _estimator_has
 from sklearn.metrics import check_scoring
 from sklearn.exceptions import FitFailedWarning, NotFittedError
 from sklearn.metrics._scorer import _MultimetricScorer, _check_multimetric_scoring
@@ -3725,6 +3724,8 @@ class GAFeatureSelectionCV(
         """Expose metadata requests for fitting, feature selection and scoring."""
         scorer, _ = self._configured_scorer()
         request = self._group_metadata_request(self.cv)
+        if not self.refit:
+            request.score.add_request(param="sample_weight", alias=False)
         router = self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
         return self._add_predict_routing(self._add_split_metadata(router))
 
@@ -3765,6 +3766,33 @@ class GAFeatureSelectionCV(
 
     def __sklearn_is_fitted__(self):
         return "best_features_" in vars(self)
+
+    def _supports_response(self, name):
+        if name == "score" and (self.scoring is not None or _is_outlier_detector(self.estimator)):
+            return True
+        return hasattr(getattr(self, "best_estimator_", self.estimator), name)
+
+    def __getattr__(self, name):
+        # NotFittedError is also an AttributeError: direct callers keep the refit
+        # diagnostic, while sklearn's capability checks see a transformer.
+        if (
+            name
+            in {
+                "predict",
+                "predict_proba",
+                "predict_log_proba",
+                "decision_function",
+                "score",
+                "score_samples",
+            }
+            and not vars(self).get("refit", True)
+            and self._supports_response(name)
+        ):
+            raise NotFittedError(
+                f"This GAFeatureSelectionCV instance is not fitted for {name} because refit=False. "
+                "Set refit=True and call fit to use this method."
+            )
+        return super().__getattr__(name)
 
     @property
     def n_features_(self):
@@ -3904,7 +3932,7 @@ class GAFeatureSelectionCV(
             X = validate_data(self, X, **options)
         return self._transform(X)
 
-    @available_if(_estimator_has("decision_function"))
+    @available_if(_search_estimator_has("decision_function"))
     def decision_function(self, X):
         """Call decision_function on the estimator with the best found features.
        Only available if ``refit=True`` and the underlying estimator supports
@@ -3926,7 +3954,7 @@ class GAFeatureSelectionCV(
         X = self._transform_for_prediction(X)
         return self.best_estimator_.decision_function(X)
 
-    @available_if(_estimator_has("predict"))
+    @available_if(_search_estimator_has("predict"))
     def predict(self, X, **params):
         """Call predict on the estimator with the best found features.
         Only available if ``refit=True`` and the underlying estimator supports
@@ -3949,7 +3977,7 @@ class GAFeatureSelectionCV(
         X = self._transform_for_prediction(X)
         return self._predict_with_params(X, params)
 
-    @available_if(_estimator_has("predict_log_proba"))
+    @available_if(_search_estimator_has("predict_log_proba"))
     def predict_log_proba(self, X):
         """Call predict_log_proba on the estimator with the best found features.
         Only available if ``refit=True`` and the underlying estimator supports
@@ -3971,7 +3999,7 @@ class GAFeatureSelectionCV(
         X = self._transform_for_prediction(X)
         return self.best_estimator_.predict_log_proba(X)
 
-    @available_if(_estimator_has("predict_proba"))
+    @available_if(_search_estimator_has("predict_proba"))
     def predict_proba(self, X):
         """Call predict_proba on the estimator with the best found features.
         Only available if ``refit=True`` and the underlying estimator supports
@@ -3994,13 +4022,9 @@ class GAFeatureSelectionCV(
         return self.best_estimator_.predict_proba(X)
 
     def _can_score(self):
-        return (
-            self.scoring is not None
-            or _is_outlier_detector(self.estimator)
-            or _estimator_has("score")(self)
-        )
+        return self.refit and self._supports_response("score")
 
-    @available_if(_estimator_has("score_samples"))
+    @available_if(_search_estimator_has("score_samples"))
     def score_samples(self, X):
         """Return per-sample scores from the refitted estimator on selected features."""
         X = self._transform_for_prediction(X)

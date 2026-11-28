@@ -1107,7 +1107,12 @@ def test_outlier_selector_exposes_refitted_sample_scores():
         verbose=False,
     ).fit(X)
     assert is_outlier_detector(selector)
-    assert not is_outlier_detector(clone(selector).set_params(refit=False))
+    selection_only = clone(selector).set_params(refit=False)
+    assert not is_outlier_detector(selection_only)
+    pipeline = make_pipeline(selection_only)
+    assert not hasattr(pipeline, "score_samples")
+    pipeline.fit(X)
+    assert not hasattr(pipeline, "score_samples")
     expected = selector.best_estimator_.score_samples(selector.transform(X))
     np.testing.assert_array_equal(selector.score_samples(X), expected)
     assert selector.score(X) == pytest.approx(expected.mean())
@@ -1430,6 +1435,8 @@ def test_external_validation_routes_feature_selector_fit_and_score_metadata():
             n_jobs=1,
             verbose=False,
         ).set_score_request(sample_weight="outer_weight")
+        selection_only = clone(selector).set_params(refit=False)
+        assert not selection_only.get_metadata_routing().consumes("score", ["outer_weight"])
         result = cross_validate(
             selector,
             X,
@@ -2673,11 +2680,25 @@ def test_prediction_methods_require_refitted_winner(method, fitted_without_refit
         refit=not fitted_without_refit,
         random_state=0,
     )
+    pipeline = make_pipeline(selector)
     if fitted_without_refit:
+        assert not hasattr(pipeline, method)
         selector.fit(X_train[:40, :2], y_train[:40])
+        assert not hasattr(pipeline, method)
+    else:
+        assert hasattr(pipeline, method)
     args = (X_test[:, :2], y_test) if method == "score" else (X_test[:, :2],)
     with pytest.raises(NotFittedError, match="GAFeatureSelectionCV instance is not fitted"):
         getattr(selector, method)(*args)
+
+
+def test_search_only_selector_preserves_unsupported_probability_error():
+    from sklearn.linear_model import SGDClassifier
+
+    selector = GAFeatureSelectionCV(SGDClassifier(loss="hinge"), refit=False)
+    with pytest.raises(AttributeError, match="predict_proba") as missing:
+        selector.predict_proba(X_test)
+    assert not isinstance(missing.value, NotFittedError)
 
 
 class _UnrepairedMaskSelector(GAFeatureSelectionCV):
