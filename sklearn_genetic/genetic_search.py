@@ -99,8 +99,13 @@ from sklearn.utils.validation import (
 from sklearn.feature_selection._from_model import _estimator_has
 from sklearn.metrics import check_scoring
 from sklearn.exceptions import FitFailedWarning, NotFittedError
-from sklearn.model_selection._search import BaseSearchCV
 from sklearn.metrics._scorer import _MultimetricScorer, _check_multimetric_scoring
+from sklearn.model_selection._search import BaseSearchCV
+
+try:
+    from sklearn.model_selection._search import _search_estimator_has
+except ImportError:  # scikit-learn 1.5
+    from sklearn.model_selection._search import _estimator_has as _search_estimator_has
 
 try:
     from sklearn.utils import get_tags
@@ -963,6 +968,19 @@ class _FinalSelectionMixin:
             return params
         router = self._fit_metadata_router(estimator, self.scorer_)
         return process_routing(router, "fit", **params).estimator.fit
+
+    def _add_predict_routing(self, router):
+        if self.refit:
+            router.add(
+                predictor=getattr(self, "best_estimator_", self.estimator),
+                method_mapping=MethodMapping().add(caller="predict", callee="predict"),
+            )
+        return router
+
+    def _predict_with_params(self, X, params):
+        if params and _routing_enabled():
+            params = process_routing(self, "predict", **params).predictor.predict
+        return self.best_estimator_.predict(X, **params)
 
     @contextmanager
     def _measure_refit(self):
@@ -2387,7 +2405,15 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             # fit passes the aliased groups to both splitters. A concurrent
             # request from cv would also claim the outer splitter's groups.
             router.add(splitter=None, method_mapping=MethodMapping())
-        return router.add_self_request(request)
+        return self._add_predict_routing(router.add_self_request(request))
+
+    @available_if(_search_estimator_has("predict"))
+    def predict(self, X, **params):
+        """Predict with the refitted estimator, forwarding its prediction parameters."""
+        if not params:
+            return super().predict(X)
+        check_is_fitted(self, "best_estimator_")
+        return self._predict_with_params(X, params)
 
     def score(self, X, y=None, **params):
         """Score the refitted estimator using the selected metric."""
@@ -3453,7 +3479,8 @@ class GAFeatureSelectionCV(
         """Expose metadata requests for fitting, feature selection and scoring."""
         scorer, _ = self._configured_scorer()
         request = self._group_metadata_request(self.cv)
-        return self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
+        router = self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
+        return self._add_predict_routing(router)
 
     @property
     def _estimator_type(self):
@@ -3654,7 +3681,7 @@ class GAFeatureSelectionCV(
         return self.best_estimator_.decision_function(X)
 
     @available_if(_estimator_has("predict"))
-    def predict(self, X):
+    def predict(self, X, **params):
         """Call predict on the estimator with the best found features.
         Only available if ``refit=True`` and the underlying estimator supports
         ``predict``.
@@ -3664,15 +3691,17 @@ class GAFeatureSelectionCV(
         X : indexable, length n_samples
             Must fulfill the input assumptions of the
             underlying estimator.
+        **params : dict
+            Prediction parameters for the refitted estimator, such as
+            ``return_std=True`` for a regressor that estimates uncertainty.
 
         Returns
         -------
-        y_pred : ndarray of shape (n_samples,) or (n_samples, n_outputs)
-            The predicted labels or values for `X` based on the estimator with
-            the best found parameters.
+        y_pred : estimator-specific output
+            The wrapped estimator's predictions, including any requested uncertainty.
         """
         X = self._transform_for_prediction(X)
-        return self.best_estimator_.predict(X)
+        return self._predict_with_params(X, params)
 
     @available_if(_estimator_has("predict_log_proba"))
     def predict_log_proba(self, X):

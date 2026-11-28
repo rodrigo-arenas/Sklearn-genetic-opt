@@ -2321,6 +2321,60 @@ def test_search_hides_noncallable_output_naming_method():
     assert not hasattr(search, "get_feature_names_out")
 
 
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("routed", [False, True])
+def test_pipeline_predict_forwards_regression_uncertainty(search_type, routed):
+    from sklearn import config_context
+    from sklearn.exceptions import UnsetMetadataPassedError
+    from sklearn.linear_model import BayesianRidge
+
+    X, y = load_diabetes(return_X_y=True)
+    options = (
+        {"param_grid": {"fit_intercept": Categorical([True, False])}}
+        if search_type is GASearchCV
+        else {"max_features": 2}
+    )
+    with config_context(enable_metadata_routing=routed):
+        estimator = BayesianRidge()
+        if routed:
+            estimator.set_predict_request(return_std="uncertainty")
+        search = search_type(
+            estimator,
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=17,
+            verbose=False,
+            **options,
+        )
+        if routed:
+            assert search.get_metadata_routing().consumes("predict", ["uncertainty"])
+        pipeline = make_pipeline(StandardScaler(), search).fit(X[:64], y[:64])
+        held_out = X[64:72]
+        inputs = pipeline[0].transform(held_out)
+        if search_type is GAFeatureSelectionCV:
+            inputs = inputs[:, search.get_support()]
+        mean, std = search.best_estimator_.predict(inputs, return_std=True)
+        if routed:
+            # Prediction requests can change on the fitted winner independently of the template.
+            search.best_estimator_.set_predict_request(return_std=None)
+            with pytest.raises(UnsetMetadataPassedError, match="return_std"):
+                search.predict(pipeline[0].transform(held_out), return_std=True)
+            search.best_estimator_.set_predict_request(return_std="held_out_std")
+        predict_options = {"held_out_std": True} if routed else {"return_std": True}
+        actual_mean, actual_std = pipeline.predict(held_out, **predict_options)
+        np.testing.assert_allclose(actual_mean, mean)
+        np.testing.assert_allclose(actual_std, std)
+        with pytest.raises(TypeError, match="unexpected"):
+            pipeline.predict(held_out, unexpected=True)
+        if routed:
+            search.set_params(refit=False)
+            assert not search.get_metadata_routing().consumes(
+                "predict", ["held_out_std", "uncertainty"]
+            )
+
+
 def test_wrong_get_item():
     clf = SGDClassifier(loss="modified_huber", fit_intercept=True)
     generations = 8

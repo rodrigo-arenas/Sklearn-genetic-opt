@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both searches forward prediction arguments to the refitted estimator, including
+  `return_std` for Bayesian regression. Pipelines can route prediction metadata
+  using the fitted estimator's requests and aliases.
+
 - `ColumnTransformer.get_feature_names_out()` can report the columns produced
   by a `GASearchCV` branch when its refitted transformer provides output names.
 

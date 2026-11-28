@@ -157,7 +157,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `inverse_transform(X)` | Restore the original feature count by inserting zeros in removed columns |
 | `get_support(indices=False)` | Return the mask or indices of selected features |
 | `get_feature_names_out(input_features=None)` | Return the selected feature names |
-| `predict(X)` | Predict using `best_estimator_` on selected features |
+| `predict(X, **params)` | Predict on selected features with the refitted estimator. For example, `mean, std = selector.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request `return_std` on the regressor. |
 | `predict_proba(X)` | Predict class probabilities |
 | `score_samples(X)` | Return per-sample scores when the refitted estimator exposes that method |
 | `score(X, y=None, *, sample_weight=None)` | Score the selected features with the configured scorer, the default anomaly scorer, or the search objective for multi-metric scoring. Requires refitting. |

@@ -116,7 +116,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 |--------|-------------|
 | `fit(X, y=None, callbacks=None, groups=None, **fit_params)` | Run the genetic search |
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
-| `predict(X)` | Predict using `best_estimator_` |
+| `predict(X, **params)` | Predict using `best_estimator_`. For example, `mean, std = search.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request the parameter on the regressor using `set_predict_request(return_std=True)`. |
 | `transform(X)` / `inverse_transform(X)` | Apply the corresponding method of the refitted transformer when it supports that operation |
 | `get_feature_names_out(input_features=None)` | Return output column names from the refitted estimator if it implements this method. `ColumnTransformer` uses these names when combining branches. |
 | `predict_proba(X)` | Predict class probabilities (if estimator supports it) |
