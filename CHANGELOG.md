@@ -11,7 +11,8 @@ for upgrade guidance and links to the API examples.
   when `set_params` changes the estimator for the next fit.
 
 - Genetic feature selection preserves categories and sparse missing entries for
-  preprocessing inside bagging classifiers and regressors.
+  preprocessing inside bagging classifiers and regressors. Bagging regressors
+  can also select features for multiple regression targets.
 
 - Replacing the estimator or one of its pipeline steps with `set_params` updates
   the available training methods and their metadata requests for the next search.

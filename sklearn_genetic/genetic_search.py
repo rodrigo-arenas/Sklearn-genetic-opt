@@ -244,6 +244,9 @@ class _SparseTargetRows:
 
 def _feature_target_format(estimator, y):
     estimator = _feature_target_estimator(estimator)
+    if type(estimator) is BaggingRegressor:
+        # Bagging flattens a single target column but forwards multiple columns to each regressor.
+        return True, False
     if type(estimator) is StackingClassifier and not issparse(y) and is_multilabel(y):
         # The stack encodes each label separately before it fits the base and final classifiers.
         return True, False

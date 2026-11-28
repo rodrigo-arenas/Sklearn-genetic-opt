@@ -201,7 +201,10 @@ selected input columns, call `selector.transform(X_train)`.
 With `BaggingClassifier` or `BaggingRegressor`, put the encoder or imputer
 in the bagging estimator's base pipeline. Each learner fits its preprocessing
 on its own training samples. Bagging draws its features from the selected
-columns, preserving their category values and missing entries.
+columns, preserving their category values and missing entries. For multiple
+regression targets, use a base regressor that accepts the target matrix, such
+as a decision tree, with the default `oob_score=False`. The selector passes
+all target columns to each training fold and to the final refit.
 
 A `StackingClassifier` can receive a dense binary target matrix with one
 column per label. Choose base classifiers and a final classifier that accept

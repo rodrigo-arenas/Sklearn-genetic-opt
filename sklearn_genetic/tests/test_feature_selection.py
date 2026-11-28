@@ -711,18 +711,21 @@ def test_meta_estimators_receive_raw_features(wrapper, raw):
         )
 
 
-@pytest.mark.parametrize("columns", [1, 2])
-def test_feature_selection_preserves_transformed_target_dimensions(columns):
+@pytest.mark.parametrize("columns, bagged", [(1, False), (2, False), (2, True)])
+def test_feature_selection_preserves_transformed_target_dimensions(columns, bagged):
     from sklearn.compose import TransformedTargetRegressor
     from sklearn.decomposition import PCA
+    from sklearn.ensemble import BaggingRegressor
     from sklearn.svm import SVR
 
     X, _ = load_iris(return_X_y=True)
     y = np.column_stack((X[:, 0], 2 * X[:, 0] + 3))[:, :columns]
-    estimator = make_pipeline(
-        "passthrough",
-        TransformedTargetRegressor(regressor=SVR(kernel="linear"), transformer=PCA(n_components=1)),
+    target_model = TransformedTargetRegressor(
+        regressor=SVR(kernel="linear"), transformer=PCA(n_components=1)
     )
+    if bagged:
+        target_model = BaggingRegressor(target_model, n_estimators=3, random_state=11)
+    estimator = make_pipeline("passthrough", target_model)
     train, test = train_test_split(np.arange(len(y)), random_state=11)
     selector = GAFeatureSelectionCV(
         estimator,
@@ -735,6 +738,13 @@ def test_feature_selection_preserves_transformed_target_dimensions(columns):
         verbose=False,
         error_score="raise",
     ).fit(X[train], y[train])
+    if bagged:
+        for row, mask in enumerate(selector.cv_results_["features"]):
+            expected = cross_val_score(
+                estimator, X[train][:, mask], y[train], cv=2, error_score="raise"
+            )
+            observed = [selector.cv_results_[f"split{i}_test_score"][row] for i in range(2)]
+            np.testing.assert_allclose(observed, expected)
     mask = selector.get_support()
     native = clone(estimator).fit(X[train][:, mask], y[train])
     predictions = selector.predict(X[test])
