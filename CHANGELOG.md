@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- With `scoring=None`, a refitted `GASearchCV` routes evaluation metadata to
+  the winning estimator. A pipeline can pass held-out sample weights when the
+  search replaces its final regressor with one that requests them.
+
 - Both searches accept separate metadata requests from the search and finalist
   splitters. For example, a pipeline can pass patient IDs for candidate folds
   and site IDs for finalist folds using `GroupKFold.set_split_request`.

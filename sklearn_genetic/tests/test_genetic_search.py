@@ -3577,6 +3577,67 @@ def test_replaced_pipeline_step_uses_native_default_score_requests():
     assert search.best_score_ == expected.mean()
 
 
+def test_refitted_pipeline_routes_default_score_to_the_replacement_regressor():
+    from sklearn import config_context
+    from sklearn.dummy import DummyRegressor
+
+    X = np.arange(24).reshape(-1, 1)
+    y = X[:, 0] ** 2
+    X_test, y_test = X[-5:], y[-5:]
+    weights = np.arange(1, 6)
+    with config_context(enable_metadata_routing=True):
+        template = DummyRegressor().set_score_request(sample_weight="template_weight")
+        winner = DummyRegressor(strategy="median").set_score_request(sample_weight=True)
+        search = _small_search(
+            GASearchCV,
+            make_pipeline(template),
+            param_grid={"dummyregressor": Categorical([winner])},
+            cv=2,
+        )
+        pipeline = make_pipeline(search).fit(X[:-5], y[:-5])
+        expected = (
+            make_pipeline(clone(winner))
+            .fit(X[:-5], y[:-5])
+            .score(X_test, y_test, sample_weight=weights)
+        )
+        assert pipeline.score(X_test, y_test, sample_weight=weights) == pytest.approx(expected)
+        with pytest.raises(TypeError, match="template_weight"):
+            pipeline.score(X_test, y_test, template_weight=weights)
+
+        # The next fit can have a different template with its own CV score request.
+        new_regressor = DummyRegressor().set_score_request(sample_weight="cv_weight")
+        search.set_params(estimator=new_regressor, param_grid={"strategy": Categorical(["mean"])})
+        cv_weight = np.arange(1, len(X) + 1)
+        pipeline.fit(X, y, cv_weight=cv_weight)
+        expected_folds = cross_val_score(new_regressor, X, y, cv=2, params={"cv_weight": cv_weight})
+        assert search.best_score_ == pytest.approx(expected_folds.mean())
+
+
+def test_default_anomaly_score_keeps_its_weights_after_changing_the_template():
+    from sklearn import config_context
+    from sklearn.cluster import KMeans
+
+    X = np.arange(32).reshape(-1, 1)
+    held_out = np.array([[3.5], [21.5], [26.0], [10.5]])
+    weights = np.arange(1, 5)
+    with config_context(enable_metadata_routing=True):
+        search = _small_search(
+            GASearchCV,
+            IsolationForest(random_state=17),
+            param_grid={"n_estimators": Categorical([3])},
+            cv=2,
+        ).fit(X[:-8])
+        search.set_params(
+            estimator=KMeans(n_clusters=2), param_grid={"n_clusters": Categorical([2])}
+        )
+        predictions = search.best_estimator_.score_samples(held_out)
+        expected = np.average(predictions, weights=weights)
+        assert expected != pytest.approx(predictions.mean())
+        assert make_pipeline(search).score(held_out, sample_weight=weights) == pytest.approx(
+            expected
+        )
+
+
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 def test_nested_search_rejects_group_labels_matching_only_one_fold(search_type):
     from sklearn import config_context

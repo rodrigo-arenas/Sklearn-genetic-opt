@@ -2618,9 +2618,24 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         # BaseSearchCV already advertises the search splitter's requests.
         request = self._group_metadata_request()
         router = super().get_metadata_routing()
-        if self.refit and self.scoring is None and _is_outlier_detector(self.estimator):
-            # Weights passed to score apply to held-out rows, independently of fit requests.
-            self._add_score_routing(router, _default_outlier_scorer)
+        if self.refit and self.scoring is None:
+            if hasattr(self, "best_estimator_"):
+                # A repeated search still uses the template's CV scorer. Public
+                # score delegates to the fitted winner, which may contain other steps.
+                cv_scorer, _ = self._get_scorers()
+                router.add(
+                    cv_scorer=cv_scorer,
+                    method_mapping=MethodMapping().add(caller="fit", callee="score"),
+                )
+                receiver = (
+                    _default_outlier_scorer
+                    if self.scorer_ is _default_outlier_scorer
+                    else self.best_estimator_
+                )
+                self._add_score_routing(router, receiver)
+            elif _is_outlier_detector(self.estimator):
+                # Held-out weights are independent of detector fit requests.
+                self._add_score_routing(router, _default_outlier_scorer)
         if isinstance(request.fit.requests.get("groups"), str):
             # fit passes the aliased groups to both splitters. A concurrent
             # request from cv would also claim the outer splitter's groups.
@@ -2656,7 +2671,11 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         scorer = self.scorer_[self.refit_metric] if self.multimetric_ else self.scorer_
         if params:
             _raise_for_params(params, self, "score")
-            router = self._add_score_routing(MetadataRouter(owner=type(self).__name__), scorer)
+            router = (
+                self
+                if self.scoring is None
+                else self._add_score_routing(MetadataRouter(owner=type(self).__name__), scorer)
+            )
             params = process_routing(router, "score", **params).scorer.score
         return scorer(self.best_estimator_, X, *targets, **params)
 

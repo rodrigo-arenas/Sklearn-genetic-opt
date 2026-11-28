@@ -160,6 +160,10 @@ in their original order. See the [precomputed SVC example](../examples/precomput
 
 With metadata routing enabled, `fit` can receive
 [separate weights for estimator fitting and scoring](../guide/understand-cv#separate-training-and-validation-weights).
+After refitting with `scoring=None`, `pipeline.score` uses the winning estimator's
+metadata requests. For example, if the search replaces a pipeline regressor with
+one configured using `set_score_request(sample_weight=True)`, pass the evaluation
+weights with `pipeline.score(X_test, y_test, sample_weight=test_weights)`.
 For unlabeled detectors with `scoring=None`, a pipeline can route training
 weights to the detector. For example, configure
 `OneClassSVM().set_fit_request(sample_weight="training_weight")` and call
