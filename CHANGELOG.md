@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- With metadata routing enabled, `GASearchCV` receives group labels from a
+  pipeline or outer cross-validation when only its finalist splitter requests them.
+
 - `GASearchCV.feature_names_in_` exposes the original training column names
   when the refitted estimator or pipeline records them.
 

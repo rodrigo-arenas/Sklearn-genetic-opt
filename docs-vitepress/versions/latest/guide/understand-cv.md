@@ -129,11 +129,10 @@ With routing disabled, supply arguments accepted by the wrapped estimator's
 
 ### Group labels in pipelines and nested validation
 
-With metadata routing enabled, a search splitter such as `GroupKFold`
-requests `groups` through `cv` for either estimator, including when
-`GAFeatureSelectionCV` is a transformer in a pipeline. Use
-`set_fit_request(groups=True)` when only `final_selection_cv` needs groups,
-or pass a string to request the group labels under an alias.
+With metadata routing enabled, both searches receive `groups` when their
+search splitter or active finalist splitter requests them. This also works
+when `GAFeatureSelectionCV` is a transformer in a pipeline. Use a string
+alias when inner and outer splitters need different group labels.
 For example, with `set_fit_request(groups="inner_groups")`, the search and
 finalist splitters receive `inner_groups` and the outer splitter can request
 `groups` separately.

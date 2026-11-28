@@ -134,10 +134,12 @@ in their original order. See the [precomputed SVC example](../examples/precomput
 
 With metadata routing enabled, `fit` can receive
 [separate weights for estimator fitting and scoring](../guide/understand-cv#separate-training-and-validation-weights).
-Use `set_fit_request(groups=True)` or a string alias to receive group labels
-from a pipeline or outer cross-validation. The search forwards these labels
-to its explicit splitters, including `final_selection_cv`. With a string
-alias, an outer splitter can still receive its own labels through `groups`.
+Pass `groups` through a pipeline or outer cross-validation when the search
+splitter or active finalist splitter requests group labels. For example,
+`cv=3, final_selection=True, final_selection_cv=GroupKFold(4)` uses ordinary
+search folds and keeps groups together during finalist validation.
+Use `set_fit_request(groups="inner_groups")` to supply labels to the inner
+splitters while the outer splitter receives its own labels through `groups`.
 See
 [group labels in nested validation](../guide/understand-cv#group-labels-in-pipelines-and-nested-validation).
 A custom `split(X, y)` method can supply folds for one stage when the

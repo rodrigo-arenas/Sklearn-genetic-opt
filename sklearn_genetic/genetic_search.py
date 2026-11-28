@@ -82,6 +82,7 @@ from sklearn.utils import check_array, check_X_y, check_random_state
 from sklearn.utils.metadata_routing import (
     MetadataRouter,
     MethodMapping,
+    WARN,
     _raise_for_params,
     _routing_enabled,
     get_routing_for_object,
@@ -922,6 +923,11 @@ class _FinalSelectionMixin:
                 )
         return cv_results
 
+    def _splitters_request_groups(self, *splitters):
+        if self.refit and self.final_selection:
+            splitters += (self.final_selection_cv,)
+        return any(get_routing_for_object(cv).consumes("split", ("groups",)) for cv in splitters)
+
     def _fit_metadata_router(self, estimator, scorer):
         if isinstance(scorer, dict):
             scorer = _MultimetricScorer(scorers=scorer)
@@ -1749,9 +1755,9 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         parallel/serial batch counts.
     """
 
-    # Keep the search splitter's implicit requests. The search itself only
-    # consumes routed groups directly when the caller opts in.
-    __metadata_request__fit = {"groups": False}
+    # Resolve the default in get_metadata_routing, where the active splitter
+    # is known. Explicit True, False, None and aliases keep their sklearn meanings.
+    __metadata_request__fit = {"groups": WARN}
 
     def __init__(
         self,
@@ -2366,6 +2372,9 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
     def get_metadata_routing(self):
         """Expose explicit fit requests alongside scikit-learn's CV routing."""
         request = self._get_metadata_request()
+        if request.fit.requests.get("groups") == WARN:
+            # BaseSearchCV already advertises the search splitter's requests.
+            request.fit.add_request(param="groups", alias=self._splitters_request_groups())
         router = super().get_metadata_routing()
         if isinstance(request.fit.requests.get("groups"), str):
             # fit passes the aliased groups to both splitters. A concurrent
@@ -3437,13 +3446,7 @@ class GAFeatureSelectionCV(
         """Expose metadata requests for fitting, feature selection and scoring."""
         scorer, _ = self._configured_scorer()
         request = self._get_metadata_request()
-        splitters = (self.cv,)
-        if self.refit and self.final_selection:
-            splitters += (self.final_selection_cv,)
-        if request.fit.requests.get("groups") is None and any(
-            get_routing_for_object(cv).consumes("split", ("groups",)) for cv in splitters
-        ):
-            # fit consumes groups itself to build the common folds before candidate scoring.
+        if request.fit.requests.get("groups") is None and self._splitters_request_groups(self.cv):
             request.fit.add_request(param="groups", alias=True)
         return self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
 

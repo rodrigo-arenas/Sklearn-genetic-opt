@@ -2780,8 +2780,8 @@ def test_gasearch_final_selection_splits_use_groups():
 
 
 @pytest.mark.parametrize("backend", ["deap", "scipy", "nevergrad", "cmaes", "pymoo"])
-@pytest.mark.parametrize("grouped_search", [False, True])
-def test_gasearch_routes_aliased_groups_within_outer_validation(backend, grouped_search):
+@pytest.mark.parametrize("grouped_search, aliased", [(False, True), (True, True), (False, False)])
+def test_gasearch_routes_groups_within_outer_validation(backend, grouped_search, aliased):
     import warnings
 
     from sklearn import config_context
@@ -2792,7 +2792,7 @@ def test_gasearch_routes_aliased_groups_within_outer_validation(backend, grouped
         pytest.importorskip(backend)
     outer_groups = np.repeat(np.arange(6), 6)
     rows = np.arange(len(outer_groups))
-    inner_groups = rows % 6
+    inner_groups = rows % 6 if aliased else outer_groups
     samples = np.column_stack((rows, rows % 3))
     targets = rows % 2
 
@@ -2811,7 +2811,12 @@ def test_gasearch_routes_aliased_groups_within_outer_validation(backend, grouped
             n_jobs=1,
             verbose=False,
             error_score="raise",
-        ).set_fit_request(groups="inner_groups")
+        )
+        params = {"groups": outer_groups}
+        search.set_fit_request(callbacks=False)
+        if aliased:
+            search.set_fit_request(groups="inner_groups")
+            params["inner_groups"] = inner_groups
         with warnings.catch_warnings(record=True) as observed:
             warnings.simplefilter("always")
             result = cross_validate(
@@ -2819,7 +2824,7 @@ def test_gasearch_routes_aliased_groups_within_outer_validation(backend, grouped
                 samples,
                 targets,
                 cv=GroupKFold(3),
-                params={"groups": outer_groups, "inner_groups": inner_groups},
+                params=params,
                 return_estimator=True,
                 return_indices=True,
                 error_score="raise",
@@ -2872,6 +2877,31 @@ def test_gasearch_pipeline_keeps_implicit_group_splitter_request():
         make_pipeline(search).fit(samples, targets, groups=groups)
     for train, test in search._cv_splits:
         assert set(groups[train]).isdisjoint(groups[test])
+
+
+@pytest.mark.parametrize("finalist_only", [True, False])
+def test_gasearch_respects_explicit_unset_groups_in_pipeline(finalist_only):
+    from sklearn import config_context
+    from sklearn.exceptions import UnsetMetadataPassedError
+    from sklearn.model_selection import GroupKFold
+
+    groups = np.arange(48) % 6
+    search = GASearchCV(
+        DecisionTreeClassifier(random_state=31),
+        param_grid={"max_depth": Integer(1, 2)},
+        cv=2 if finalist_only else GroupKFold(2),
+        final_selection=finalist_only,
+        final_selection_cv=GroupKFold(3),
+        population_size=2,
+        generations=0,
+        random_state=31,
+        n_jobs=1,
+        verbose=False,
+    )
+    with config_context(enable_metadata_routing=True):
+        search.set_fit_request(groups=None)
+        with pytest.raises(UnsetMetadataPassedError, match="groups"):
+            make_pipeline(search).fit(X_train[:48], y_train[:48], groups=groups)
 
 
 def test_fit_without_groups_keeps_old_style_custom_cv_working():

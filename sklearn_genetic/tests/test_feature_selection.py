@@ -41,6 +41,7 @@ import numpy as np
 from .. import (
     EvolutionConfig,
     GAFeatureSelectionCV,
+    GASearchCV,
     OptimizationConfig,
     PopulationConfig,
     RuntimeConfig,
@@ -54,6 +55,7 @@ from ..callbacks import (
     ProgressBar,
 )
 from ..schedules import ExponentialAdapter, InverseAdapter
+from ..space import Integer
 
 data = load_iris()
 label_names = data["target_names"]
@@ -1355,20 +1357,22 @@ def test_nested_pipeline_routes_groups_to_feature_finalists_only(backend, group_
 
 
 @pytest.mark.parametrize("inactive", ["refit", "final_selection", "explicit"])
-def test_pipeline_requests_no_groups_for_unused_feature_finalists(inactive):
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_pipeline_requests_no_groups_for_unused_finalists(inactive, search_type):
     from sklearn import config_context
 
     with config_context(enable_metadata_routing=True):
-        selector = GAFeatureSelectionCV(
+        search = search_type(
             DecisionTreeClassifier(),
             cv=2,
             refit=inactive != "refit",
             final_selection=inactive != "final_selection",
             final_selection_cv=GroupKFold(2),
+            **({"param_grid": {"max_depth": Integer(1, 2)}} if search_type is GASearchCV else {}),
         )
         if inactive == "explicit":
-            selector.set_fit_request(groups=False)
-        assert not selector.get_metadata_routing().consumes("fit", ["groups"])
+            search.set_fit_request(groups=False)
+        assert not search.get_metadata_routing().consumes("fit", ["groups"])
 
 
 def test_external_validation_routes_feature_selector_fit_and_score_metadata():
