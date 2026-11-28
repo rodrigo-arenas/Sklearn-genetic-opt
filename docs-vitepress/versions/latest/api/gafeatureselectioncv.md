@@ -163,7 +163,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `predict_proba(X, **params)` / `predict_log_proba(X, **params)` | Return probabilities or log-probabilities from the refitted classifier on the selected columns. With metadata routing enabled, a classifier pipeline can receive preprocessing metadata for the new rows. |
 | `decision_function(X, **params)` | Return decision scores on the selected columns when the refitted estimator supports them. This method forwards inference parameters in the same way as `predict_proba`. |
 | `score_samples(X)` | Return per-sample scores when the refitted estimator exposes that method |
-| `score(X, y=None, *, sample_weight=None)` | Score the selected features with the configured scorer, the default anomaly scorer, or the search objective for multi-metric scoring. Requires refitting. |
+| `score(X, y=None, *, sample_weight=None, **params)` | Score the selected features with the configured scorer, the default anomaly scorer, or the search objective for multi-metric scoring. With metadata routing enabled, pass additional parameters requested by that scorer. Requires refitting. |
 
 For multilabel classification, a SciPy sparse indicator matrix can supply
 `y` to a compatible estimator such as `OneVsRestClassifier`. Feature selection
@@ -277,6 +277,11 @@ alias such as `selector.set_score_request(sample_weight="outer_weight")`.
 Then `cross_val_score(selector, X, y, scoring=None, params={"outer_weight": weights})`
 passes the weights for each outer validation fold. When sharing a metadata
 name across fit and score, set each estimator and scorer request explicitly.
+For a metric that accepts a per-row `penalty`, configure the scorer with
+`set_score_request(penalty="cost")` and evaluate held-out rows with
+`selector.score(X_test, y_test, cost=test_costs)`. In a multi-metric search
+the held-out evaluation uses the selected objective's requests. A separate
+weight alias configured on the scorer still applies to the inner folds.
 For the search itself, `fit` can receive
 [separate weights for estimator fitting and scoring](../guide/understand-cv#separate-training-and-validation-weights).
 Pipelines also forward those requests to the selector when they call

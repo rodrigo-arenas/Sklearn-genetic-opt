@@ -1464,6 +1464,57 @@ def test_external_validation_routes_feature_selector_fit_and_score_metadata():
         assert value == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("multimetric", [False, True])
+def test_pipeline_scores_selected_features_with_held_out_costs(multimetric):
+    from sklearn import config_context
+
+    def utility(y_true, prediction, penalty=None, sample_weight=None):
+        errors = prediction != y_true
+        return -np.average(errors if penalty is None else penalty * errors, weights=sample_weight)
+
+    X, y = load_iris(return_X_y=True)
+    rows = np.arange(len(y))
+    train = rows % 3 != 0
+    costs = (y + 1.0) ** 2
+    weights = rows + 1
+    with config_context(enable_metadata_routing=True):
+        objective = make_scorer(utility).set_score_request(
+            penalty="cost", sample_weight="inner_weight"
+        )
+        secondary = make_scorer(utility).set_score_request(penalty="other_cost")
+        selector = GAFeatureSelectionCV(
+            DecisionTreeClassifier(max_depth=1, random_state=17),
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=17,
+            scoring={"utility": objective, "other": secondary} if multimetric else objective,
+            refit="utility" if multimetric else True,
+            verbose=False,
+            error_score="raise",
+        ).set_score_request(sample_weight=True)
+        pipeline = make_pipeline(selector).fit(
+            X[train], y[train], cost=costs[train], inner_weight=weights[train]
+        )
+        predictions = pipeline.predict(X[~train])
+        expected = utility(y[~train], predictions, costs[~train], weights[~train])
+        assert expected != utility(y[~train], predictions, sample_weight=weights[~train])
+        assert pipeline.score(
+            X[~train], y[~train], cost=costs[~train], sample_weight=weights[~train]
+        ) == pytest.approx(expected)
+        for key in ("inner_weight", "other_cost"):
+            with pytest.raises(TypeError, match=key):
+                pipeline.score(X[~train], y[~train], **{key: weights[~train]})
+        selector.set_params(scoring=None, refit=True)
+        assert selector.score(
+            X[~train], y[~train], cost=costs[~train], sample_weight=weights[~train]
+        ) == pytest.approx(expected)
+        pipeline.fit(X[train], y[train])
+        with pytest.raises(TypeError, match="cost"):
+            pipeline.score(X[~train], y[~train], cost=costs[~train])
+
+
 def test_feature_selection_preserves_strict_finite_validation():
     from sklearn.linear_model import LogisticRegression
 

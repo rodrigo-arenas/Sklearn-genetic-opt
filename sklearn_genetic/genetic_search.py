@@ -494,20 +494,24 @@ def _custom_split_accepts_groups(cv):
     )
 
 
-def _exclude_canonical_groups(request, method="split"):
-    # The search handles its named groups argument. Keep every other request
-    # from the splitter, including requests forwarded to its children.
+def _exclude_owned_metadata(request, method, key, *, exclude_score_aliases=False):
+    # Keep child requests independent of the argument owned by the search.
     components = method.split("_") if method in ("fit_transform", "fit_predict") else (method,)
     if isinstance(request, MetadataRouter):
         for _, child in request:
             for caller, callee in child.mapping:
                 if caller == method or caller in components:
-                    _exclude_canonical_groups(child.router, callee)
+                    _exclude_owned_metadata(
+                        child.router, callee, key, exclude_score_aliases=exclude_score_aliases
+                    )
     else:
         for name in components:
             method_request = getattr(request, name)
             for param, alias in tuple(method_request.requests.items()):
-                if alias == "groups" or (param == "groups" and alias in (True, None, WARN)):
+                if alias == key or (
+                    param == key
+                    and (alias in (True, None, WARN) or (exclude_score_aliases and name == "score"))
+                ):
                     method_request.add_request(param=param, alias=False)
 
 
@@ -633,6 +637,9 @@ class _FinalSelectionMixin:
 
     def _set_search_scoring(self, checkpoint):
         self.scorer_, self.multimetric_ = self._configured_scorer()
+        self._uses_estimator_score = (
+            self.scoring is None and self.scorer_ is not _default_outlier_scorer
+        )
         if self.multimetric_:
             self.metrics_list = list(self.scorer_)
             self.refit_metric = self._multimetric_objective()
@@ -648,6 +655,13 @@ class _FinalSelectionMixin:
                 if not hasattr(self, "space"):
                     _outlier_response(self.estimator)
                 self._check_outlier_checkpoint(checkpoint)
+
+    def _score_receiver(self, scorer):
+        # The fitted objective stays active when set_params prepares the next fit.
+        default_score = self.scoring is None and scorer is not _default_outlier_scorer
+        if getattr(self, "_uses_estimator_score", default_score):
+            return getattr(self, "best_estimator_", self.estimator)
+        return scorer
 
     def _set_search_history(self, log):
         self.history = generation_history(log)
@@ -1138,7 +1152,7 @@ class _FinalSelectionMixin:
             if not hasattr(cv, "get_metadata_routing"):
                 continue
             request = get_routing_for_object(cv)
-            _exclude_canonical_groups(request)
+            _exclude_owned_metadata(request, "split", "groups")
             router.add(method_mapping=mapping, **{name: request})
         return router
 
@@ -2765,8 +2779,8 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
                 if self.multimetric_:
                     metric = self.refit if isinstance(self.refit, str) else self.refit_metric
                     receiver = receiver.get(metric)
-                elif self.scoring is None and receiver is not _default_outlier_scorer:
-                    receiver = self.best_estimator_
+                else:
+                    receiver = self._score_receiver(receiver)
             else:
                 metric = self.objective_metric if callable(self.refit) else self.refit
                 receiver = scorer.get(metric) if multimetric else scorer
@@ -3900,6 +3914,20 @@ class GAFeatureSelectionCV(
                 tags["multilabel"] = target["multilabel"]
         return tags
 
+    def _add_held_out_metric(self, router, scorer):
+        if isinstance(scorer, dict):
+            objective = self.objective_metric if callable(self.refit) else self.refit
+            scorer = scorer.get(getattr(self, "refit_metric", objective))
+        else:
+            scorer = self._score_receiver(scorer)
+        request = get_routing_for_object(scorer)
+        # The selector's set_score_request owns held-out weights. A scorer can
+        # already use an independent sample_weight alias for the inner folds.
+        _exclude_owned_metadata(request, "score", "sample_weight", exclude_score_aliases=True)
+        return router.add(
+            metric=request, method_mapping=MethodMapping().add(caller="score", callee="score")
+        )
+
     def get_metadata_routing(self):
         """Expose metadata requests for fitting, feature selection and scoring."""
         scorer, _ = self._configured_scorer()
@@ -3907,6 +3935,8 @@ class GAFeatureSelectionCV(
         if not self.refit:
             request.score.add_request(param="sample_weight", alias=False)
         router = self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
+        if self.refit:
+            self._add_held_out_metric(router, getattr(self, "scorer_", scorer))
         return self._add_response_routing(self._add_split_metadata(router))
 
     @property
@@ -4211,7 +4241,7 @@ class GAFeatureSelectionCV(
         return self.best_estimator_.score_samples(X)
 
     @available_if(_can_score)
-    def score(self, X, y=None, *, sample_weight=None):
+    def score(self, X, y=None, *, sample_weight=None, **params):
         """Return the score on the given data, if the estimator has been refit.
         This uses the configured scorer, including the default anomaly scorer
         for an outlier detector with ``scoring=None``.
@@ -4228,6 +4258,9 @@ class GAFeatureSelectionCV(
         sample_weight : array-like of shape (n_samples,), default=None
             Weights for the samples being scored. Passed to the selected
             scorer when supplied.
+        **params : dict
+            Additional metadata requested by the selected scorer when
+            scikit-learn metadata routing is enabled.
 
         Returns
         -------
@@ -4237,9 +4270,15 @@ class GAFeatureSelectionCV(
         X = self._transform_for_prediction(X)
         scorer = self.scorer_[self.refit_metric] if isinstance(self.scorer_, dict) else self.scorer_
         targets = self._target_args(y)
-        if sample_weight is None:
-            return scorer(self.best_estimator_, X, *targets)
-        return scorer(self.best_estimator_, X, *targets, sample_weight=sample_weight)
+        if params:
+            _raise_for_params(params, self, "score")
+            router = self._add_held_out_metric(
+                MetadataRouter(owner=type(self).__name__), self.scorer_
+            )
+            params = process_routing(router, "score", **params).metric.score
+        if sample_weight is not None:
+            params["sample_weight"] = sample_weight
+        return scorer(self.best_estimator_, X, *targets, **params)
 
 
 # helpers

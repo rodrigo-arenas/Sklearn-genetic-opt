@@ -134,6 +134,8 @@ all candidate scores. On held-out rows, `score` accepts the requests of the
 named refit metric or, with callable refit, the metric named by `objective_metric`.
 For example, if that scorer uses `set_score_request(sample_weight="importance")`,
 call `search.score(X_test, y_test, importance=test_weights)`.
+Changing `scoring` with `set_params` takes effect on the next fit. Until then,
+the fitted scorers keep their metadata requests.
 
 Pass `y` if the estimator or a step in a scikit-learn `Pipeline` requires a
 target. The search raises a `ValueError` before evaluating candidates when a

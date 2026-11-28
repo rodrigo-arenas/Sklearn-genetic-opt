@@ -2985,7 +2985,9 @@ def test_pipeline_predict_forwards_regression_uncertainty(search_type, routed):
 
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
-@pytest.mark.parametrize("method", ["predict_proba", "predict_log_proba", "decision_function"])
+@pytest.mark.parametrize(
+    "method", ["predict_proba", "predict_log_proba", "decision_function", "score"]
+)
 def test_classifier_pipeline_routes_held_out_offsets(search_type, method):
     from sklearn import config_context
     from sklearn.base import BaseEstimator, TransformerMixin
@@ -2997,8 +2999,8 @@ def test_classifier_pipeline_routes_held_out_offsets(search_type, method):
             self.n_features_in_ = X.shape[1]
             return self
 
-        def transform(self, X, correction=None):
-            return X if correction is None else X + correction[:, None]
+        def transform(self, X, sample_weight=None):
+            return X if sample_weight is None else X + sample_weight[:, None]
 
     X, y = make_classification(
         n_samples=80, n_features=4, n_informative=3, n_redundant=0, random_state=8
@@ -3010,18 +3012,25 @@ def test_classifier_pipeline_routes_held_out_offsets(search_type, method):
     )
     with config_context(enable_metadata_routing=True):
         classifier = make_pipeline(
-            Offset().set_transform_request(correction="batch"),
-            LogisticRegression(solver="liblinear", random_state=17),
+            Offset().set_transform_request(sample_weight="batch"),
+            LogisticRegression(solver="liblinear", random_state=17).set_score_request(
+                sample_weight=True
+            ),
         )
         search = _small_search(search_type, classifier, cv=2, **options)
+        if search_type is GAFeatureSelectionCV:
+            search.set_score_request(sample_weight=True)
         pipeline = make_pipeline(search).fit(X[:-8], y[:-8])
         held_out = X[-8:]
         inputs = search.transform(held_out) if search_type is GAFeatureSelectionCV else held_out
-        batch = np.linspace(0.2, 1.0, len(held_out))
+        batch = np.linspace(10.0, 20.0, len(held_out))
+        targets = (y[-8:],) if method == "score" else ()
         response = getattr(search.best_estimator_, method)
-        expected = response(inputs, batch=batch)
-        assert not np.allclose(expected, response(inputs))
-        np.testing.assert_allclose(getattr(pipeline, method)(held_out, batch=batch), expected)
+        expected = response(inputs, *targets, batch=batch)
+        assert not np.allclose(expected, response(inputs, *targets))
+        np.testing.assert_allclose(
+            getattr(pipeline, method)(held_out, *targets, batch=batch), expected
+        )
 
 
 def test_wrong_get_item():
@@ -3953,6 +3962,7 @@ def test_refitted_pipeline_routes_default_score_to_the_replacement_regressor():
             cv=2,
         )
         pipeline = make_pipeline(search).fit(X[:-5], y[:-5])
+        search.set_params(scoring="r2")
         expected = (
             make_pipeline(clone(winner))
             .fit(X[:-5], y[:-5])
@@ -3964,7 +3974,9 @@ def test_refitted_pipeline_routes_default_score_to_the_replacement_regressor():
 
         # The next fit can have a different template with its own CV score request.
         new_regressor = DummyRegressor().set_score_request(sample_weight="cv_weight")
-        search.set_params(estimator=new_regressor, param_grid={"strategy": Categorical(["mean"])})
+        search.set_params(
+            estimator=new_regressor, scoring=None, param_grid={"strategy": Categorical(["mean"])}
+        )
         cv_weight = np.arange(1, len(X) + 1)
         pipeline.fit(X, y, cv_weight=cv_weight)
         expected_folds = cross_val_score(new_regressor, X, y, cv=2, params={"cv_weight": cv_weight})

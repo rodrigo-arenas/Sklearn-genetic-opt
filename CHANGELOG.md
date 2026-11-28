@@ -7,6 +7,11 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GAFeatureSelectionCV.score` accepts metadata requested by its objective
+  scorer, including per-row costs for held-out predictions. The selector keeps
+  its own sample-weight request for the outer evaluation. Both searches retain
+  the fitted scorer's requests when `set_params(scoring=...)` prepares the next fit.
+
 - Set `ensemble_sample_weight=True` to use either search as a weighted base
   estimator in AdaBoost or bagging. Candidate and finalist folds exclude
   zero-weight rows, including out-of-bag observations.
