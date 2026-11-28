@@ -96,6 +96,63 @@ def test_fitted_searches_follow_sklearn_runtime_attribute_contract(search_type):
     check_dont_overwrite_parameters(search_type.__name__, search)
 
 
+@pytest.mark.parametrize(
+    "estimator", [DecisionTreeClassifier(random_state=17), DecisionTreeRegressor(random_state=17)]
+)
+def test_search_reports_tree_support_for_column_targets(estimator):
+    from sklearn.utils.estimator_checks import check_supervised_y_2d
+
+    pipeline = make_pipeline(StandardScaler(), estimator)
+    search = _small_search(
+        GASearchCV,
+        pipeline,
+        cv=2,
+        param_grid={"standardscaler__with_mean": Categorical([True, False])},
+    )
+    check_supervised_y_2d("GASearchCV", search)
+
+
+def test_multilabel_classifier_search_exposes_its_cv_capabilities_without_refit():
+    from sklearn.base import is_classifier
+
+    features, target = load_diabetes(return_X_y=True)
+    labels = np.column_stack((target > 110, target > 180))
+    tree = DecisionTreeClassifier(random_state=17)
+    search = _small_search(
+        GASearchCV, tree, cv=2, param_grid={"max_depth": Categorical([2])}, refit=False
+    ).fit(features[:60], labels[:60])
+
+    expected = cross_val_score(
+        clone(tree).set_params(max_depth=2), features[:60], labels[:60], cv=2
+    )
+    assert search.best_score_ == pytest.approx(expected.mean())
+    assert is_classifier(search) and not hasattr(search, "predict")
+    if genetic_search.validate_data is None:
+        assert search._get_tags()["multilabel"]
+    else:
+        assert genetic_search.get_tags(search).classifier_tags.multi_label
+
+
+@pytest.mark.parametrize(
+    "search_type, kind",
+    [(GASearchCV, "matrix_only"), (GASearchCV, "positive"), (GAFeatureSelectionCV, "positive")],
+)
+def test_sklearn_repeated_fit_uses_the_pipeline_target_domain(search_type, kind):
+    from sklearn.linear_model import GammaRegressor
+    from sklearn.multioutput import MultiOutputRegressor
+    from sklearn.utils.estimator_checks import check_fit_idempotent
+
+    model = GammaRegressor() if kind == "positive" else MultiOutputRegressor(Ridge())
+    pipeline = make_pipeline(StandardScaler(), model)
+    params = (
+        {"param_grid": {"standardscaler__with_mean": Categorical([True, False])}}
+        if search_type is GASearchCV
+        else {}
+    )
+    search = _small_search(search_type, pipeline, cv=2, **params)
+    check_fit_idempotent(search_type.__name__, search)
+
+
 @pytest.mark.parametrize("selector_type", [RFE, SelectFromModel])
 @pytest.mark.parametrize(
     "steps, grid",

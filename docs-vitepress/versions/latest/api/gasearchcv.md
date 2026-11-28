@@ -100,6 +100,11 @@ These selectors accept missing values when the search wraps a compatible tree
 or tunes a pipeline that imputes its inputs. Pipeline importances must
 correspond to the original columns used by the outer selector.
 
+Scikit-learn can inspect the target requirements of your estimator before
+fitting the search. For example, a pipeline ending in `MultiOutputRegressor`
+expects a two-dimensional target even for one output. A pipeline ending in
+`GammaRegressor` requires positive targets.
+
 ## Attributes After `fit`
 
 | Attribute | Description |

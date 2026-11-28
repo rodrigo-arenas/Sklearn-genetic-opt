@@ -209,13 +209,15 @@ def _allows_nan(estimator):
 def _requires_target(estimator):
     if validate_data is None:
         required = _safe_tags(estimator, key="requires_y")
-    else:
+    elif hasattr(estimator, "__sklearn_tags__"):
         required = get_tags(estimator).target_tags.required
+    else:
+        return False
     if required:
         return True
     # Pipeline does not propagate the target requirement of its steps.
     # Subclasses can define their own fit contract through their tags.
-    if type(estimator) is Pipeline:
+    if type(estimator) is Pipeline and _has_named_steps(estimator.steps):
         return any(
             _requires_target(step)
             for _, step in estimator.steps
@@ -236,6 +238,22 @@ def _feature_target_estimator(estimator):
     # omit some or all of its target shape tags on the pipeline itself.
     last = _feature_pipeline_step(estimator, last=True)
     return estimator if last is None else last
+
+
+def _set_search_target_tags(search, tags):
+    final = _feature_target_estimator(search.estimator)
+    if validate_data is None:
+        target = _safe_tags(final)
+        for name in ("multioutput", "multioutput_only", "requires_positive_y"):
+            tags[name] = target[name]
+        tags["requires_y"] = _requires_target(search.estimator)
+        if search.refit or getattr(search, "_estimator_type", None) == "classifier":
+            tags["multilabel"] = target["multilabel"]
+    else:
+        if hasattr(final, "__sklearn_tags__"):
+            tags.target_tags = copy(get_tags(final).target_tags)
+        tags.target_tags.required = _requires_target(search.estimator)
+    return tags
 
 
 class _SparseTargetRows:
@@ -3538,12 +3556,12 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         def _more_tags(self):
             tags = super()._more_tags()
             tags["allow_nan"] = self._allows_missing_input()
-            return tags
+            return _set_search_target_tags(self, tags)
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
         tags.input_tags.allow_nan = self._allows_missing_input()
-        return tags
+        return _set_search_target_tags(self, tags)
 
     def get_metadata_routing(self):
         """Expose fit, scoring and prediction requests to parent estimators."""
@@ -4836,12 +4854,7 @@ class GAFeatureSelectionCV(
                 if "2darray" in input_types:
                     text_types = [kind for kind in ("categorical", "string") if kind in input_types]
                     tags["X_types"] = ["2darray", *text_types]
-            target = _safe_tags(_feature_target_estimator(self.estimator))
-            tags["requires_y"] = _requires_target(self.estimator)
-            tags["multioutput"] = target["multioutput"]
-            tags["multioutput_only"] = target["multioutput_only"]
-            if self.refit:
-                tags["multilabel"] = target["multilabel"]
+            return _set_search_target_tags(self, tags)
         return tags
 
     def _add_held_out_metric(self, router, scorer):
@@ -4887,8 +4900,6 @@ class GAFeatureSelectionCV(
             if first is None or first is self.estimator
             else get_tags(first).input_tags
         )
-        final = _feature_target_estimator(self.estimator)
-        target = wrapped.target_tags if final is self.estimator else get_tags(final).target_tags
         # The first pipeline step receives the selected raw values and can
         # impute them before they reach a downstream estimator.
         # A ColumnTransformer validates values in the branches that receive them.
@@ -4898,15 +4909,11 @@ class GAFeatureSelectionCV(
         tags.input_tags.sparse = wrapped.input_tags.sparse and not self.preserve_dataframe
         tags.input_tags.categorical = inputs.two_d_array and inputs.categorical
         tags.input_tags.string = inputs.two_d_array and inputs.string
-        tags.target_tags.required = _requires_target(self.estimator)
-        tags.target_tags.multi_output = target.multi_output
-        tags.target_tags.single_output = target.single_output
-        tags.target_tags.two_d_labels = target.two_d_labels
         if self.refit:
             tags.estimator_type = wrapped.estimator_type
             tags.classifier_tags = deepcopy(wrapped.classifier_tags)
             tags.regressor_tags = deepcopy(wrapped.regressor_tags)
-        return tags
+        return _set_search_target_tags(self, tags)
 
     def __sklearn_is_fitted__(self):
         return "best_features_" in vars(self)

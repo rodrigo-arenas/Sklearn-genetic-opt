@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Scikit-learn can discover multi-output and positive-target requirements from
+  the estimator inside a genetic search or feature-selection pipeline.
+
 - Scikit-learn's `RFE` and `SelectFromModel` can use `GASearchCV` on data with
   missing values when its estimator accepts them or its pipeline imputes them.
 
