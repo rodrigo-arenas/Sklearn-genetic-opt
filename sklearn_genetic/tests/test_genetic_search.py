@@ -3022,6 +3022,144 @@ def test_gasearch_routes_groups_within_outer_validation(backend, grouped_search,
         np.testing.assert_array_equal(candidate["cv_scores"], expected)
 
 
+def _group_routing_search(search_type, estimator, **options):
+    return search_type(
+        estimator,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+        **options,
+    )
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_nested_grid_search_receives_training_groups_at_each_stage(search_type):
+    from sklearn import config_context
+    from sklearn.model_selection import GridSearchCV, GroupKFold
+
+    rows = np.arange(48)
+    groups = rows // 4
+    X = np.column_stack([rows, rows + len(rows), rows + 2 * len(rows)])
+    seen_sizes = set()
+
+    class PatientGroupKFold(GroupKFold):
+        def split(self, X, y=None, groups=None):
+            np.testing.assert_array_equal(groups, (X[:, 0] % len(rows)) // 4)
+            seen_sizes.add(len(X))
+            yield from super().split(X, y, groups)
+
+    inner = GridSearchCV(
+        DecisionTreeClassifier(random_state=17),
+        {"max_depth": [1, 2]},
+        cv=PatientGroupKFold(2),
+        n_jobs=1,
+    )
+    estimator = inner
+    params = {}
+    if search_type is GASearchCV:
+        # Only the candidate replacing the original pipeline step requests groups.
+        estimator = make_pipeline(DecisionTreeClassifier(random_state=17))
+        params["param_grid"] = {"decisiontreeclassifier": Categorical([inner])}
+    with config_context(enable_metadata_routing=True):
+        search = _group_routing_search(
+            search_type,
+            estimator,
+            cv=GroupKFold(3),
+            final_selection=True,
+            final_selection_top_k=1,
+            final_selection_cv=GroupKFold(2),
+            **params,
+        )
+        make_pipeline(search).fit(X, rows % 2, groups=groups)
+
+    assert seen_sizes == {24, 32, 48}
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_candidate_scorer_can_request_held_out_groups(search_type):
+    from sklearn import config_context
+    from sklearn.metrics import make_scorer
+    from sklearn.model_selection import GroupKFold
+
+    groups = np.arange(48) // 4
+
+    def patient_count(y_true, y_pred, *, patients=None):
+        np.testing.assert_array_equal(patients, y_true)
+        return len(np.unique(patients))
+
+    with config_context(enable_metadata_routing=True):
+        scorer = make_scorer(patient_count).set_score_request(patients="groups")
+        search = _group_routing_search(
+            search_type,
+            DecisionTreeClassifier(random_state=17),
+            scoring=scorer,
+            cv=GroupKFold(3),
+            **({"param_grid": {"max_depth": Integer(1, 3)}} if search_type is GASearchCV else {}),
+        )
+        make_pipeline(search).fit(X_train[:48], groups, groups=groups)
+    assert search.best_score_ == 4
+
+
+def test_replaced_pipeline_step_uses_native_default_score_requests():
+    from sklearn import config_context
+    from sklearn.model_selection import GroupKFold
+
+    class GroupScoreTree(DecisionTreeClassifier):
+        def score(self, X, y, sample_weight=None, groups=None):
+            if groups is None:
+                return 0.0
+            np.testing.assert_array_equal(groups, X[:, 0] // 4)
+            return 1.0
+
+    rows = np.arange(48)
+    X, y, groups = rows[:, None], rows % 2, rows // 4
+    with config_context(enable_metadata_routing=True):
+        candidate = GroupScoreTree(random_state=17).set_score_request(groups=True)
+        template = make_pipeline(DecisionTreeClassifier(random_state=17))
+        search = _group_routing_search(
+            GASearchCV,
+            template,
+            param_grid={"decisiontreeclassifier": Categorical([candidate])},
+            cv=GroupKFold(3),
+        ).fit(X, y, groups=groups)
+        expected = cross_val_score(
+            clone(template).set_params(decisiontreeclassifier=candidate),
+            X,
+            y,
+            cv=GroupKFold(3),
+            params={"groups": groups},
+            error_score="raise",
+        )
+    assert search.best_score_ == expected.mean()
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_nested_search_rejects_group_labels_matching_only_one_fold(search_type):
+    from sklearn import config_context
+    from sklearn.model_selection import GridSearchCV, GroupKFold
+
+    inner = GridSearchCV(DecisionTreeClassifier(), {"max_depth": [1]}, cv=GroupKFold(2))
+    search = _group_routing_search(
+        search_type,
+        inner,
+        cv=2,
+        refit=False,
+        **(
+            {"param_grid": {"estimator__max_depth": Integer(1, 2)}}
+            if search_type is GASearchCV
+            else {}
+        ),
+    )
+    with (
+        config_context(enable_metadata_routing=True),
+        pytest.raises(ValueError, match="inconsistent"),
+    ):
+        make_pipeline(search).fit(X_train[:48], y_train[:48], groups=np.arange(24))
+
+
 def test_gasearch_pipeline_keeps_implicit_group_splitter_request():
     from sklearn import config_context
     from sklearn.model_selection import GroupKFold

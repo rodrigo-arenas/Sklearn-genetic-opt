@@ -6309,6 +6309,43 @@ def _outlier_target_presence_score(estimator, X, y=None):
     return 1.0 if y is None else 0.25
 
 
+def _mean_tree_training_weight(estimator, X, y):
+    return estimator.tree_.weighted_n_node_samples[0] / estimator.tree_.n_node_samples[0]
+
+
+@pytest.mark.parametrize("task", ["features", "parameters"])
+@pytest.mark.parametrize("engine", ["deap", "pymoo"])
+def test_legacy_checkpoint_preserves_splitter_only_groups(task, engine, tmp_path):
+    from sklearn import config_context
+
+    if engine != "deap":
+        pytest.importorskip(engine)
+    X, y = load_iris(return_X_y=True)
+    groups = np.full(len(X), 2)
+    checkpoint = ModelCheckpoint(tmp_path / "group-history.pkl")
+    model = search(task, optimizer_backend=engine, scoring=_mean_tree_training_weight)
+    with config_context(enable_metadata_routing=True):
+        model.estimator.set_fit_request(sample_weight="groups")
+        first = clone(model).fit(X, y, groups=groups, callbacks=[ThresholdStopping(-1), checkpoint])
+        assert first.best_estimator_.tree_.weighted_n_node_samples[0] == groups.sum()
+        current = clone(model).fit(X, y, groups=groups, callbacks=checkpoint)
+        np.testing.assert_array_equal(current.cv_results_["mean_test_score"], 2)
+        # Recreate the old fold scores: routed groups used to reach only the splitter.
+        checkpoint = ModelCheckpoint(tmp_path / "old-group-history.pkl")
+        with config_context(enable_metadata_routing=False):
+            clone(model).fit(X, y, groups=groups, callbacks=[ThresholdStopping(-1), checkpoint])
+        saved = checkpoint.load()
+        saved["enable_metadata_routing"] = True
+        saved.pop("routes_candidate_groups")
+        checkpoint.checkpoint_path.write_bytes(pickle.dumps(saved))
+        resumed = clone(model).fit(X, y, groups=groups, callbacks=checkpoint)
+        assert resumed.fit_counts_["search_cv_calls"] > 0
+        np.testing.assert_array_equal(resumed.cv_results_["mean_test_score"], 1)
+        assert resumed.best_estimator_.tree_.weighted_n_node_samples[0] == len(X)
+        again = clone(model).fit(X, y, groups=groups, callbacks=checkpoint)
+        assert again.best_estimator_.tree_.weighted_n_node_samples[0] == len(X)
+
+
 @pytest.mark.parametrize("task", ["features", "parameters"])
 @pytest.mark.parametrize("backend", ["deap", "pymoo"])
 def test_outlier_checkpoint_keeps_legacy_target_policy(task, backend, tmp_path):

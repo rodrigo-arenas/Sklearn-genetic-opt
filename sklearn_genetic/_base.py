@@ -399,6 +399,9 @@ class GeneticEstimatorMixin:
         )
 
         checkpoint = load_search_checkpoint(self.callbacks, optimizer)
+        self._route_candidate_groups = checkpoint is None or checkpoint.get(
+            "routes_candidate_groups", False
+        )
         restore_legacy_outlier_target(self, checkpoint)
         if optimizer is None:
             return checkpoint, deap_checkpoint_data(self, checkpoint)

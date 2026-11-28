@@ -895,18 +895,19 @@ class _FinalSelectionMixin:
         }
 
     def _cross_validate_candidate(self, estimator, X, splits, *, n_jobs, return_train_score):
+        scorer, params = self._candidate_scoring_and_metadata(estimator)
         try:
             cv_results = cross_validate(
                 estimator,
                 X,
                 self.y_,
                 cv=splits,
-                scoring=self.scorer_,
+                scoring=scorer,
                 n_jobs=n_jobs,
                 pre_dispatch=self.pre_dispatch,
                 error_score=self.error_score,
                 return_train_score=return_train_score,
-                params=getattr(self, "_fit_params", None) or None,
+                params=params or None,
             )
         except ValueError as error:
             # cross_validate raises an aggregate error when every fold fails to fit.
@@ -963,12 +964,31 @@ class _FinalSelectionMixin:
             )
         )
 
-    def _refit_metadata(self, estimator):
+    def _candidate_scoring_and_metadata(self, estimator, *, refit=False):
+        scorer = self.scorer_
         params = getattr(self, "_fit_params", {})
-        if not params or not _routing_enabled():
-            return params
-        router = self._fit_metadata_router(estimator, self.scorer_)
-        return process_routing(router, "fit", **params).estimator.fit
+        groups = getattr(self, "groups_", None)
+        if not getattr(self, "_route_candidate_groups", True):
+            groups = None
+        if not _routing_enabled() or (groups is None and not (refit and params)):
+            return scorer, params
+        if groups is not None and self.scoring is None and scorer is not _default_outlier_scorer:
+            # The default scorer gets its metadata requests from the estimator.
+            # A candidate can replace a pipeline step that owns those requests.
+            candidate_scorer = check_scoring(estimator, allow_none=True)
+            if candidate_scorer is not None:
+                scorer = candidate_scorer
+        router = self._fit_metadata_router(estimator, scorer)
+        if groups is not None:
+            # The search also consumes groups for its own splitters. Forward them
+            # to cross_validate only when a candidate or scorer needs them.
+            routed = router.route_params(caller="fit", params={"groups": groups})
+            if routed.estimator.fit or routed.scorer.score:
+                check_consistent_length(self.X_, groups)
+                params = {**params, "groups": groups}
+        if refit and params:
+            params = process_routing(router, "fit", **params).estimator.fit
+        return scorer, params
 
     def _add_predict_routing(self, router):
         if self.refit:
@@ -2226,9 +2246,9 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             :class:`~sklearn_genetic.callbacks`.
             The callback is evaluated after fitting the estimators from the generation 1.
         groups : array-like of shape (n_samples,), default=None
-            Group labels for the samples used while splitting the dataset into
-            train/test sets. Only used in conjunction with a "Group" cv
-            instance such as :class:`~sklearn.model_selection.GroupKFold`.
+            Group labels for splitters such as :class:`~sklearn.model_selection.GroupKFold`.
+            With metadata routing enabled, candidates and scorers that request
+            these labels receive the groups for their training or scoring rows.
         **fit_params : dict of str -> object
             Parameters for candidate and finalist cross-validation and final
             refit, such as ``sample_weight``. With metadata routing enabled,
@@ -2353,7 +2373,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
                 **_clone_mutable_candidate_params(self.best_params_)
             )
 
-            refit_params = self._refit_metadata(best_estimator)
+            _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
             targets = self._target_args(self.y_)
             with self._measure_refit():
                 best_estimator.fit(self.X_, *targets, **refit_params)
@@ -3272,9 +3292,9 @@ class GAFeatureSelectionCV(
             :class:`~sklearn_genetic.callbacks`.
             The callback is evaluated after fitting the estimators from the generation 1.
         groups : array-like of shape (n_samples,), default=None
-            Group labels for the samples used while splitting the dataset into
-            train/test sets. Only used in conjunction with a "Group" cv
-            instance such as :class:`~sklearn.model_selection.GroupKFold`.
+            Group labels for splitters such as :class:`~sklearn.model_selection.GroupKFold`.
+            With metadata routing enabled, candidates and scorers that request
+            these labels receive the groups for their training or scoring rows.
         **fit_params : dict of str -> object
             Parameters for candidate and finalist cross-validation and final
             refit, such as ``sample_weight``. With metadata routing enabled,
@@ -3456,7 +3476,7 @@ class GAFeatureSelectionCV(
         if self.refit:
             best_estimator = clone(self.estimator)
 
-            refit_params = self._refit_metadata(best_estimator)
+            _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
             targets = self._target_args(self.y_)
             with self._measure_refit():
                 best_estimator.fit(

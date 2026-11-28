@@ -138,6 +138,18 @@ finalist splitters receive `inner_groups` and the outer splitter can request
 `groups` separately.
 With a direct call to the search's `fit`, pass `groups` as the named argument.
 
+A wrapped estimator can also request the group labels. For example, a
+`GridSearchCV` with `cv=GroupKFold(2)` receives the training rows' labels
+for each candidate and finalist fit, then all training labels on refit.
+A scorer that requests `groups` receives the labels for the rows it scores.
+Pass one label per input row. To request groups explicitly across supported
+scikit-learn versions, supply a scorer such as
+`make_scorer(metric).set_score_request(groups=True)` for a metric that accepts
+a `groups` keyword.
+Checkpoints saved before support for routing groups to candidates retain their
+original splitter-only behavior on resume. Start a new checkpoint to use the
+new behavior with an existing search configuration.
+
 If a custom splitter defines only `split(X, y)`, you can still use it in
 one stage when the other active splitter accepts the `groups` keyword.
 The custom splitter defines its own train/test boundaries. Use folds

@@ -264,7 +264,8 @@ For the search itself, `fit` can receive
 Pipelines also forward those requests to the selector when they call
 `fit` or `fit_transform`.
 
-With metadata routing enabled, groups reach the selector when its search
+With metadata routing enabled, a wrapped estimator or scorer can request
+the groups for the rows it fits or scores. Groups also reach the selector when its search
 splitter or active finalist splitter requests them. For example, an outer
 `GroupKFold` can consume `params={"groups": groups}` while a pipeline's
 `GAFeatureSelectionCV(cv=3)` uses ordinary inner folds. An explicit

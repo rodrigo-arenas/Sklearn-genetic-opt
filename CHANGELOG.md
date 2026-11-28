@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both searches route group labels to nested estimators and scorers that request
+  them. A wrapped `GridSearchCV` can use `GroupKFold` inside candidate and
+  finalist evaluation and during the final refit.
+
 - A pipeline can route training weights to an outlier detector inside
   `GASearchCV` while using the default anomaly scorer on unlabeled validation folds.
   After refit, `pipeline.score(X)` returns the mean anomaly score. Pass
