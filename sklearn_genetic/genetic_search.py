@@ -15,7 +15,7 @@ import pandas as pd
 from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix, issparse
 from sklearn import get_config
 from sklearn.base import clone
-from sklearn.compose import ColumnTransformer
+from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.model_selection import (
     GroupKFold,
     KFold,
@@ -25,6 +25,8 @@ from sklearn.model_selection import (
     cross_validate,
 )
 from sklearn.base import is_classifier, BaseEstimator, MetaEstimatorMixin
+from sklearn.multiclass import OneVsRestClassifier, OutputCodeClassifier
+from sklearn.multioutput import MultiOutputClassifier, MultiOutputRegressor
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import FunctionTransformer
 
@@ -223,6 +225,10 @@ class _SparseTargetRows:
 
 def _feature_target_format(estimator):
     estimator = _feature_target_estimator(estimator)
+    if type(estimator) is TransformedTargetRegressor:
+        # The target transformer can reduce the output count. The wrapper
+        # restores the original rank, even for a single-column target.
+        return True, True
     if validate_data is None:
         tags = _safe_tags(estimator)
         family = getattr(estimator, "_estimator_type", None)
@@ -247,7 +253,18 @@ def _is_feature_identity(step):
 
 
 def _feature_pipeline_step(estimator, *, last=False):
-    """Find the input consumer or final active step, including in nested pipelines."""
+    """Find the raw feature consumer or the estimator that handles the target."""
+    if not last:
+        # These meta-estimators transform or split y and pass X to each regressor or classifier.
+        if type(estimator) is TransformedTargetRegressor and estimator.regressor is not None:
+            return _feature_pipeline_step(estimator.regressor)
+        if type(estimator) in (
+            MultiOutputClassifier,
+            MultiOutputRegressor,
+            OneVsRestClassifier,
+            OutputCodeClassifier,
+        ):
+            return _feature_pipeline_step(estimator.estimator)
     if type(estimator) is not Pipeline:
         return estimator
     steps = reversed(estimator.steps) if last else estimator.steps

@@ -318,8 +318,13 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(
         assert genetic_search.get_tags(selector).input_tags.categorical
 
 
-@pytest.mark.parametrize("kind", ["kernel", "distances", "pipeline", "identity", "outlier"])
+@pytest.mark.parametrize(
+    "kind", ["kernel", "distances", "pipeline", "identity", "outlier", "target_regressor"]
+)
 def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, monkeypatch):
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.kernel_ridge import KernelRidge
+
     X, y = load_iris(return_X_y=True)
     if kind in ("distances", "outlier"):
         pairwise = euclidean_distances(X)
@@ -333,6 +338,8 @@ def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, mo
         if kind in ("pipeline", "identity"):
             prefix = FunctionTransformer() if kind == "identity" else "passthrough"
             estimator = make_pipeline(prefix, estimator)
+        elif kind == "target_regressor":
+            estimator = TransformedTargetRegressor(regressor=KernelRidge(kernel="precomputed"))
 
     cv_calls = []
     original = genetic_search.cross_validate
@@ -554,6 +561,100 @@ def test_feature_selection_preserves_multioutput_targets(kind):
         assert tags.target_tags.single_output is (kind != "wrapped_regression")
         if kind == "multilabel":
             assert tags.classifier_tags.multi_label
+
+
+@pytest.mark.parametrize(
+    "wrapper", ["target", "multi_reg", "multi_clf", "one_vs_rest", "output_code"]
+)
+@pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
+def test_target_meta_estimators_receive_raw_features(wrapper, raw):
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.impute import SimpleImputer
+    from sklearn.multiclass import OneVsRestClassifier, OutputCodeClassifier
+    from sklearn.multioutput import MultiOutputClassifier
+
+    values, labels = load_iris(return_X_y=True)
+    if raw == "categories":
+        X = np.where(values < [5.8, 3.0, 3.8, 1.2], "low", "high")
+        prep = OneHotEncoder(handle_unknown="ignore")
+    else:
+        values[::9, 1::2] = np.nan
+        X = sparse.csr_matrix(values)
+        prep = SimpleImputer()
+    regressor = TransformedTargetRegressor(
+        regressor=make_pipeline(prep, DecisionTreeRegressor(max_depth=3, random_state=11)),
+        func=np.log1p,
+        inverse_func=np.expm1,
+    )
+    classifier = make_pipeline(prep, DecisionTreeClassifier(max_depth=3, random_state=11))
+    y = labels
+    if wrapper == "target":
+        estimator = regressor
+    elif wrapper == "multi_reg":
+        y = np.column_stack((labels, labels**2))
+        estimator = MultiOutputRegressor(regressor)
+    elif wrapper == "multi_clf":
+        y = np.column_stack((labels, labels == 1))
+        estimator = MultiOutputClassifier(classifier)
+    elif wrapper == "one_vs_rest":
+        estimator = OneVsRestClassifier(classifier)
+    else:
+        estimator = OutputCodeClassifier(classifier, random_state=11)
+    train, test = train_test_split(np.arange(len(y)), stratify=labels, random_state=11)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[train], y[train])
+    for row, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(
+            estimator, X[train][:, mask], y[train], cv=2, error_score="raise"
+        )
+        actual = [selector.cv_results_[f"split{i}_test_score"][row] for i in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    native = clone(estimator).fit(X[train][:, mask], y[train])
+    np.testing.assert_allclose(selector.predict(X[test]), native.predict(X[test][:, mask]))
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+def test_feature_selection_preserves_transformed_target_dimensions(columns):
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.decomposition import PCA
+    from sklearn.svm import SVR
+
+    X, _ = load_iris(return_X_y=True)
+    y = np.column_stack((X[:, 0], 2 * X[:, 0] + 3))[:, :columns]
+    estimator = make_pipeline(
+        "passthrough",
+        TransformedTargetRegressor(regressor=SVR(kernel="linear"), transformer=PCA(n_components=1)),
+    )
+    train, test = train_test_split(np.arange(len(y)), random_state=11)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[train], y[train])
+    mask = selector.get_support()
+    native = clone(estimator).fit(X[train][:, mask], y[train])
+    predictions = selector.predict(X[test])
+    assert predictions.shape == (len(test), columns)
+    np.testing.assert_allclose(predictions, native.predict(X[test][:, mask]))
+    np.testing.assert_allclose(
+        selector.score(X[test], y[test]), native.score(X[test][:, mask], y[test])
+    )
 
 
 def test_feature_selection_preserves_single_column_target_conversion():

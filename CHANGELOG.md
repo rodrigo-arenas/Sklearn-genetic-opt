@@ -7,6 +7,11 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection passes categorical columns and missing values to preprocessing
+  inside scikit-learn's target-transforming, multi-output, one-vs-rest and
+  output-code estimators. `TransformedTargetRegressor` also keeps the original
+  target dimensions through prediction, including single-column targets.
+
 - `GAFeatureSelectionCV` applies candidate, finalist and refit feature masks to
   validation matrices declared in a pipeline's `transform_input`. Early stopping
   can use the same selected columns and fitted preprocessing as training.

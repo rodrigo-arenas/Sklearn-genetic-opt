@@ -184,10 +184,22 @@ outputs using a scorer that returns one value per fold. With `cv=None` or an
 integer, multi-output regression and multilabel classification use `KFold`.
 See the [multi-output regression example](../examples/multi-output-feature-selection).
 
+`TransformedTargetRegressor` fits its target transformation on each training fold.
+The selector preserves the original shape of `y`, including `(n_samples, 1)`.
+A target transformer such as `PCA(n_components=1)` can reduce several outputs
+for a single-output regressor and restore them at prediction time.
+
 For raw categorical columns, use an estimator that accepts two-dimensional
 categorical input or a pipeline that starts with a compatible encoder.
 By default, the search passes each candidate subset to the pipeline as an array of
 selected columns. See [feature selection with OneHotEncoder](../examples/categorical-feature-selection).
+
+The same input policy applies when the preprocessing pipeline is the base
+estimator of `TransformedTargetRegressor`, `MultiOutputRegressor`,
+`MultiOutputClassifier`, `OneVsRestClassifier` or `OutputCodeClassifier`.
+For example, `MultiOutputRegressor(make_pipeline(SimpleImputer(), Ridge()))`
+fits its imputers on the selected training columns. A base pipeline starting
+with `OneHotEncoder` can receive string categories directly.
 
 Feature selection requires the original input columns. If the estimator
 declares a precomputed kernel or distance input, `fit` raises a
