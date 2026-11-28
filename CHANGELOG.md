@@ -5,6 +5,8 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+## 0.18.0
+
 ### Search spaces
 
 - With caching and positive `offspring_diversity_retries`, multi-parameter DEAP
@@ -227,6 +229,18 @@ for upgrade guidance and links to the API examples.
 
 - `GASearchCV.feature_names_in_` exposes the original training column names
   when the refitted estimator or pipeline records them.
+
+### Documentation
+
+- The stable documentation lives at `/stable/`. The current numbered URLs
+  redirect there, and older versions keep their own content. Page titles and
+  descriptions were revised for search results (#428, #429).
+- The homepage previews plots from the seeded gallery (#427). The budget and
+  resume tutorial uses the published package (#426). The generator help now
+  describes what `--check` runs (#403), and the site build accommodates
+  the growing set of versioned pages (#425).
+- New recipes cover nested preprocessing with named columns and compare
+  uniform and log-uniform integer searches at a fixed evaluation budget.
 
 ## 0.17.0
 

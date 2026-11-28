@@ -130,17 +130,16 @@ network search progressed and which candidates finished near the top.
    :width: 720
    :target: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/guide/basic-usage
 
-What changed in 0.17.0
+What changed in 0.18.0
 ----------------------
 
-* Cap new cross-validation calls with ``CVBudgetStopping`` and see fresh,
-  reused and refit work separately in ``fit_counts_``. The `budget and resume tutorial`_
-  shows how to save work across sessions.
-* Keep pandas column names and dtypes in feature selection with
-  ``preserve_dataframe=True``, or seed the search using
-  ``PopulationConfig(warm_start_masks=...)``.
-* Diagnose a run with per-fold and finalist score plots, phase timings and
-  clearer errors for invalid folds, failed fits and unreadable checkpoints.
+* Tune transformers and clusterers inside scikit-learn pipelines. A searched
+  target encoder keeps its native cross-fitting on training rows.
+* Use ``preserve_dataframe="align_named_columns"`` to select features with
+  named column preprocessors, including inside nested searches.
+* Explore positive integer parameters with ``distribution="log-uniform"``.
+  DEAP can use optional retries to explore more distinct candidates at a fixed
+  evaluation budget. See the `release notes`_ for the measured results.
 
 Go further
 ----------
@@ -153,8 +152,8 @@ Cite sklearn-genetic-opt
 ------------------------
 
 If you use the library in research, cite the version used in your experiment.
-For version 0.17.0, cite Rodrigo Arenas (2026), *sklearn-genetic-opt*
-(version 0.17.0) [Computer software]. The `software citation`_ contains the
+For version 0.18.0, cite Rodrigo Arenas (2026), *sklearn-genetic-opt*
+(version 0.18.0) [Computer software]. The `software citation`_ contains the
 machine-readable metadata. For BibTeX, use:
 
 .. code-block:: bibtex
@@ -163,8 +162,8 @@ machine-readable metadata. For BibTeX, use:
      author  = {Arenas, Rodrigo},
      title   = {{sklearn-genetic-opt}},
      year    = {2026},
-     version = {0.17.0},
-     url     = {https://pypi.org/project/sklearn-genetic-opt/0.17.0/}
+     version = {0.18.0},
+     url     = {https://pypi.org/project/sklearn-genetic-opt/0.18.0/}
    }
 
 .. |release| image:: https://img.shields.io/pypi/v/sklearn-genetic-opt
@@ -189,6 +188,5 @@ machine-readable metadata. For BibTeX, use:
 .. _checkpoint recipe: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/recipes/advanced/checkpointing
 .. _plot gallery: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/examples/plotting-gallery
 .. _contributor guide: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/CONTRIBUTING.md
-.. _release notes: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/release-notes
-.. _budget and resume tutorial: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.17/tutorials/budgeted-optimizer-search
+.. _release notes: https://sklearngeneticopt.rodrigo-arenas.com/stable/release-notes
 .. _software citation: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/CITATION.cff
