@@ -1088,10 +1088,10 @@ class _FinalSelectionMixin:
             )
         return router
 
-    def _predict_with_params(self, X, params):
+    def _call_refitted_estimator(self, method, receiver, X, params):
         if params and _routing_enabled():
-            params = process_routing(self, "predict", **params).predictor.predict
-        return self.best_estimator_.predict(X, **params)
+            params = process_routing(self, method, **params)[receiver][method]
+        return getattr(self.best_estimator_, method)(X, **params)
 
     @contextmanager
     def _measure_refit(self):
@@ -2649,6 +2649,11 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
                 method_mapping=MethodMapping().add(caller="fit_transform", callee="fit"),
             )
             self._add_fit_transform_winner(router, self.estimator)
+        if hasattr(self, "transform"):
+            router.add(
+                transformer=getattr(self, "best_estimator_", self.estimator),
+                method_mapping=MethodMapping().add(caller="transform", callee="transform"),
+            )
         return self._add_predict_routing(router.add_self_request(request))
 
     @available_if(_search_estimator_has("predict"))
@@ -2657,7 +2662,15 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         if not params:
             return super().predict(X)
         check_is_fitted(self, "best_estimator_")
-        return self._predict_with_params(X, params)
+        return self._call_refitted_estimator("predict", "predictor", X, params)
+
+    @available_if(_search_estimator_has("transform"))
+    def transform(self, X, **params):
+        """Transform new rows with the refitted estimator and its transformation parameters."""
+        if not params:
+            return super().transform(X)
+        check_is_fitted(self, "best_estimator_")
+        return self._call_refitted_estimator("transform", "transformer", X, params)
 
     def score(self, X, y=None, **params):
         """Score the refitted estimator using the selected metric."""
@@ -3975,7 +3988,7 @@ class GAFeatureSelectionCV(
             The wrapped estimator's predictions, including any requested uncertainty.
         """
         X = self._transform_for_prediction(X)
-        return self._predict_with_params(X, params)
+        return self._call_refitted_estimator("predict", "predictor", X, params)
 
     @available_if(_search_estimator_has("predict_log_proba"))
     def predict_log_proba(self, X):

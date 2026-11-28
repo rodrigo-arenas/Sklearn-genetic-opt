@@ -2354,10 +2354,13 @@ def test_training_pipeline_uses_cross_fitted_target_encodings_once():
     assert full_calls == ["fit_transform", "fit"]
 
 
-@pytest.mark.parametrize("combined_method", [False, True])
-def test_fit_transform_routes_cv_and_training_metadata(combined_method):
+@pytest.mark.parametrize(
+    "combined_method, column_branch", [(False, False), (True, False), (True, True)]
+)
+def test_fit_transform_routes_cv_and_training_metadata(combined_method, column_branch):
     from sklearn import config_context
     from sklearn.base import BaseEstimator
+    from sklearn.compose import ColumnTransformer
     from sklearn.model_selection import GroupKFold
 
     class Center(BaseEstimator):
@@ -2391,7 +2394,9 @@ def test_fit_transform_routes_cv_and_training_metadata(combined_method):
         search = _small_search(
             GASearchCV, model, param_grid={"scale": Categorical([1])}, cv=GroupKFold(2)
         ).set_fit_request(groups="batch")
-        pipeline = make_pipeline(search)
+        pipeline = make_pipeline(
+            ColumnTransformer([("center", search, [0])]) if column_branch else search
+        )
         training = pipeline.fit_transform(
             X,
             X[:, 0],
@@ -2400,10 +2405,44 @@ def test_fit_transform_routes_cv_and_training_metadata(combined_method):
             training_offset=offsets,
             validation_weight=100 - X[:, 0],
         )
-        expected = X - np.average(X[:, 0], weights=weights)
+        center = np.average(X[:, 0], weights=weights)
+        expected = X - center
         np.testing.assert_allclose(training, expected + offsets[:, None])
         np.testing.assert_allclose(pipeline.transform(X), expected)
-        assert search.best_score_ == pytest.approx(np.mean(100 - X[:, 0]))
+        X_new = np.arange(30, 34).reshape(-1, 1)
+        np.testing.assert_allclose(
+            pipeline.transform(X_new, training_offset=offsets[-4:]),
+            X_new - center + offsets[-4:, None],
+        )
+        fitted = pipeline.steps[0][1].named_transformers_["center"] if column_branch else search
+        assert fitted.best_score_ == pytest.approx(np.mean(100 - X[:, 0]))
+
+
+@pytest.mark.parametrize("routing", [False, True])
+def test_search_forwards_copy_to_the_refitted_scaler(routing):
+    from sklearn import config_context
+
+    X = np.arange(24, dtype=float).reshape(-1, 2)
+    with config_context(enable_metadata_routing=routing):
+        estimator = StandardScaler()
+        grid = {"with_mean": Categorical([True])}
+        if routing:
+            estimator = make_pipeline(estimator.set_transform_request(copy="template_copy"))
+            winner = StandardScaler().set_transform_request(copy="winner_copy")
+            grid = {"standardscaler": Categorical([winner])}
+        search = _small_search(
+            GASearchCV, estimator, param_grid=grid, cv=2, scoring=lambda fitted, X: len(X)
+        )
+        transformer = make_pipeline(search) if routing else search
+        transformer.fit(X)
+        held_out = np.arange(30, 36, dtype=float).reshape(-1, 2)
+        expected = StandardScaler().fit(X).transform(held_out)
+        result = transformer.transform(held_out, **{"winner_copy" if routing else "copy": False})
+        np.testing.assert_allclose(result, expected)
+        assert np.shares_memory(result, held_out)
+        if routing:
+            with pytest.raises(TypeError, match="template_copy"):
+                transformer.transform(held_out, template_copy=True)
 
 
 @pytest.mark.parametrize("winner_requests_groups", [True, False])

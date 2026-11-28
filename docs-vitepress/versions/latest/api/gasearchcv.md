@@ -118,7 +118,8 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
 | `predict(X, **params)` | Predict using `best_estimator_`. For example, `mean, std = search.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request the parameter on the regressor using `set_predict_request(return_std=True)`. |
 | `fit_transform(X, y=None, **params)` | Run the search and obtain the training representation from the winner in one refit. Available when the search supports `transform`. |
-| `transform(X)` / `inverse_transform(X)` | Apply the corresponding method of the refitted transformer when it supports that operation |
+| `transform(X, **params)` | Transform new rows with the refitted winner. With metadata routing enabled, a containing pipeline can pass parameters requested by the winning transformer. |
+| `inverse_transform(X)` | Reconstruct inputs with the refitted transformer when it supports that operation. |
 | `set_output(*, transform=None)` | Configure a wrapped estimator that supports `set_output` with refitting enabled. Pass `"pandas"`, `"polars"` or `"default"`. Omitting the argument keeps its current setting. |
 | `get_feature_names_out(input_features=None)` | Return output column names from the refitted estimator if it implements this method. `ColumnTransformer` uses these names when combining branches. |
 | `predict_proba(X)` | Predict class probabilities (if estimator supports it) |
@@ -147,6 +148,12 @@ For a searched classification or regression pipeline, call
 The original estimator and objects supplied through the parameter grid can
 be reused independently.
 Calling `set_output` after fitting updates the winner immediately.
+
+For transformation metadata in a `ColumnTransformer` branch, configure the
+same alias on the original transformer and its possible replacements. Scikit-learn
+1.5.0 and 1.9.1 inspect the original branch to decide which keywords to forward.
+For example, configure the scalers with `set_transform_request(copy="copy_input")`
+before calling `columns.transform(X_new, copy_input=True)` with routing enabled.
 
 Use a dense transformer for pandas or Polars output. Polars 1.44.2 works with
 scikit-learn 1.5.0. That version of `ColumnTransformer` rejects Polars 2.2.0

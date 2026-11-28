@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GASearchCV.transform` forwards transformation parameters to the fitted winner.
+  For example, a searched `StandardScaler` can receive its `copy` option when
+  transforming new samples in a pipeline.
+
 - A pipeline ending in `GAFeatureSelectionCV(refit=False)` now exposes the
   selector's transformation methods and leaves prediction and scoring to a
   downstream estimator. Capability checks work before and after fitting.
