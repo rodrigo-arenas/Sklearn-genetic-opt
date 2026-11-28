@@ -9,6 +9,7 @@ for upgrade guidance and links to the API examples.
 
 - Feature selection keeps exact integer categories alongside floating-point
   measurements for encoders, including in `ColumnTransformer` and `FeatureUnion`.
+  This includes DataFrames that combine dense and pandas sparse columns.
   Single-row predictions use the same representation as training.
 
 - Feature selection preserves distinct string categories such as `"01"` and

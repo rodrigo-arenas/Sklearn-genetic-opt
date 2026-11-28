@@ -316,10 +316,14 @@ def _nullable_frame_values(frame):
 
 def _frame_rounds_integers(frame):
     dtypes = frame.dtypes.unique()
-    if not any(dtype.kind in "iu" for dtype in dtypes) or not all(
-        dtype.kind in "biuf" and not isinstance(dtype, pd.SparseDtype) for dtype in dtypes
+    if (
+        not any(dtype.kind in "iu" for dtype in dtypes)
+        or not all(dtype.kind in "biuf" for dtype in dtypes)
+        or all(isinstance(dtype, pd.SparseDtype) for dtype in dtypes)
     ):
         return False
+    # Mixed sparse/dense columns become a dense array during sklearn validation.
+    dtypes = [getattr(dtype, "subtype", dtype) for dtype in dtypes]
     # sklearn can convert nullable numeric columns to float64 to represent NaN.
     common = (
         np.result_type(*dtypes)
@@ -331,7 +335,8 @@ def _frame_rounds_integers(frame):
     precision = np.finfo(common).nmant + 1
     limit = 1 << precision
     for _, series in frame.items():
-        if series.dtype.kind in "iu" and series.dtype.itemsize * 8 > precision:
+        dtype = getattr(series.dtype, "subtype", series.dtype)
+        if dtype.kind in "iu" and dtype.itemsize * 8 > precision:
             large = series[(series > limit) | (series < -limit)]
             if any(int(value) != int(common.type(value)) for value in large):
                 return True
@@ -343,6 +348,13 @@ def _raw_feature_input(X, *, finite):
         mixed_nullable = _mixed_nullable_frame(X)
         if mixed_nullable or _frame_rounds_integers(X):
             # Keep names for schema checks without promoting all columns to float.
+            if not mixed_nullable and any(isinstance(dtype, pd.SparseDtype) for dtype in X.dtypes):
+                # Match sklearn's warning before materializing a partly sparse numeric frame.
+                warnings.warn(
+                    "pandas.DataFrame with sparse columns found."
+                    "It will be converted to a dense numpy array.",
+                    stacklevel=2,
+                )
             raw = _nullable_frame_values(X)
             if finite and not mixed_nullable:
                 _check_object_infinity(raw)

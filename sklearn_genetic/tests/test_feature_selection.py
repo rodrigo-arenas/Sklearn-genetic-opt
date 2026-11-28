@@ -1055,6 +1055,8 @@ def test_parallel_feature_selection_rejects_numeric_infinity_in_object_inputs():
         ("frame", "int64", -(2**53) - 1),
         ("frame", "uint64", 2**64 - 2),
         ("frame", "Int64", 2**53),
+        ("sparse_code", "int64", 2**53),
+        ("sparse_visits", "uint64", 2**64 - 2),
     ],
 )
 def test_encoders_keep_distinct_input_categories(preprocessing, layout, code_type, base):
@@ -1069,7 +1071,11 @@ def test_encoders_keep_distinct_input_categories(preprocessing, layout, code_typ
         }
     )
     raw = frame.to_numpy(dtype=object)
-    X = {"array": raw, "list": raw.tolist(), "frame": frame}[layout]
+    if layout.startswith("sparse_"):
+        column = layout.removeprefix("sparse_")
+        fill = codes[1] if column == "code" else 1.0
+        frame[column] = frame[column].astype(pd.SparseDtype(frame[column].dtype, fill))
+    X = {"array": raw, "list": raw.tolist()}.get(layout, frame)
     y = np.tile([0, 1, 1, 0], 16)
     encoder = OneHotEncoder(sparse_output=False)
     if preprocessing == "columns":
@@ -1094,7 +1100,12 @@ def test_encoders_keep_distinct_input_categories(preprocessing, layout, code_typ
         actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
         np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(selector.predict(X[-8:]), y[-8:])
-    np.testing.assert_array_equal(selector.transform(X[-8:]), raw[-8:, selector.get_support()])
+    if layout.startswith("sparse_"):
+        with pytest.warns(UserWarning, match="converted to a dense numpy array"):
+            selected = selector.transform(X[-8:])
+    else:
+        selected = selector.transform(X[-8:])
+    np.testing.assert_array_equal(selected, raw[-8:, selector.get_support()])
     if base is not None:
         # The first two rows can be lossless in a floating array even if the
         # full training matrix contained an ID that needed object storage.

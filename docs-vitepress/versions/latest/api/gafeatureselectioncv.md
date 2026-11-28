@@ -258,11 +258,13 @@ required names can fail if a candidate drops one of those columns. See the
 For positional preprocessing, `ColumnTransformer` and `FeatureUnion` can also
 receive an array of selected values. A categorical code such as `"01"` reaches
 an encoder as a string, so a parallel numeric conversion cannot merge it
-with `"1"` before the encoder fits. When a list or dense DataFrame combines
-integer IDs with floating-point measurements, the selector uses an object
-array if conversion would round an ID. For example, `2**53` and `2**53 + 1`
-remain separate categories for `OneHotEncoder` during cross-validation and
-prediction. Supply the original integers when constructing the input.
+with `"1"` before the encoder fits. When a list or DataFrame converts to a
+dense array, the selector keeps integer IDs exact alongside floating-point
+measurements. This includes DataFrames with a mixture of dense and pandas
+sparse columns. For example, `2**53` and `2**53 + 1` remain separate categories
+for `OneHotEncoder` during cross-validation and prediction. Supply the
+original integers when constructing the input. Fully sparse numeric
+DataFrames keep scikit-learn's sparse representation and common numeric dtype.
 
 With `preserve_dataframe=True`, a pipeline such as `make_pipeline(selector, OneHotEncoder())`
 can consume mixed categorical and nullable pandas columns with the default
