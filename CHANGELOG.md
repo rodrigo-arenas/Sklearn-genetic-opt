@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both searches support scikit-learn 1.9 fit callbacks through `set_callbacks`.
+  Native observers can follow search and refit in pipelines. `ScoringMonitor`
+  can record the refitted estimator's training score on the original inputs.
+
 - Voting classifiers and regressors retain category distinctions during
   genetic feature selection, including when another learner uses numeric
   preprocessing. Voting pipelines can impute missing features inside each fold.

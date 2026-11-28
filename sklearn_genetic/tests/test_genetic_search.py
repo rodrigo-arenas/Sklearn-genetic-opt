@@ -76,6 +76,172 @@ def _small_search(search_type, estimator, **options):
     )
 
 
+class _FitEvents:
+    def __init__(self):
+        self.events = []
+
+    def setup(self, estimator, context):
+        self.events.append(("setup", context.task_name))
+
+    def teardown(self, estimator, context):
+        self.events.append(("teardown", context.task_name))
+
+    def on_fit_task_begin(self, estimator, context, *, X, y, metadata):
+        self.events.append(("begin", context.task_name, X, y, metadata))
+
+    def on_fit_task_end(self, estimator, context, *, X):
+        if context.task_name == "refit-with-best-params" and hasattr(estimator, "predict"):
+            self.refit_predictions = estimator.predict(X)
+        self.events.append(("end", context.task_name))
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("refit", [False, True])
+def test_sklearn_fit_callbacks_receive_search_and_refit(search_type, refit):
+    pytest.importorskip("sklearn.callback")
+    params = {"param_grid": {"max_depth": Categorical([1, 2])}} if search_type is GASearchCV else {}
+    estimator = DecisionTreeClassifier(random_state=17)
+    search = _small_search(search_type, estimator, cv=2, refit=refit, **params)
+    features, labels = X[:64], y[:64]
+    weights = np.linspace(1, 2, len(labels))
+    observer = _FitEvents()
+    fitted = clone(search.set_callbacks(observer)).fit(features, labels, sample_weight=weights)
+    events = [event[:2] for event in observer.events]
+    expected = [("setup", "fit"), ("begin", "fit"), ("begin", "search"), ("end", "search")]
+    if refit:
+        expected.extend([("begin", "refit-with-best-params"), ("end", "refit-with-best-params")])
+    assert events == expected + [("end", "fit"), ("teardown", "fit")]
+    for event in observer.events:
+        if event[0] == "begin":
+            np.testing.assert_array_equal(event[2], features)
+            np.testing.assert_array_equal(event[3], labels)
+            np.testing.assert_array_equal(event[4]["sample_weight"], weights)
+    if refit:
+        np.testing.assert_array_equal(observer.refit_predictions, fitted.predict(features))
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_pipeline_propagates_native_fit_callbacks_through_the_winner(search_type):
+    pytest.importorskip("sklearn.callback")
+    from sklearn.decomposition import PCA
+
+    observer = _FitEvents()
+    observer.max_propagation_depth = 2
+    estimator = make_pipeline(StandardScaler(), PCA())
+    options = (
+        {"param_grid": {"pca__n_components": Integer(1, 2)}}
+        if search_type is GASearchCV
+        else {"max_features": 2}
+    )
+    search = _small_search(search_type, estimator, cv=2, **options)
+    pipeline = make_pipeline(search).set_callbacks(observer)
+    features = np.random.default_rng(17).normal(size=(64, 8))
+    transformed = pipeline.fit_transform(features)
+    np.testing.assert_allclose(transformed, search.transform(features), atol=1e-10)
+    selected = features if search_type is GASearchCV else features[:, search.get_support()]
+    training_data = [
+        event[2]
+        for event in observer.events
+        if event[:2] == ("begin", "fit-transform-standardscaler")
+    ]
+    assert len(training_data) == 1
+    np.testing.assert_array_equal(training_data[0], selected)
+    assert [event[0] for event in observer.events].count("setup") == 1
+    assert [event[0] for event in observer.events].count("teardown") == 1
+
+
+def test_fit_transform_refit_callback_receives_training_only_weights():
+    pytest.importorskip("sklearn.callback")
+    from sklearn import config_context
+    from sklearn.base import BaseEstimator
+
+    class WeightedRows(BaseEstimator):
+        def __init__(self, scale=1):
+            self.scale = scale
+
+        def fit(self, X, y=None):
+            return self
+
+        def transform(self, X, sample_weight=None):
+            values = X * self.scale
+            return values if sample_weight is None else values * sample_weight[:, None]
+
+    rows = np.arange(24.0).reshape(-1, 2)
+    weights = np.arange(len(rows)) + 1
+    observer = _FitEvents()
+    with config_context(enable_metadata_routing=True):
+        estimator = WeightedRows().set_transform_request(sample_weight=True)
+        search = _small_search(
+            GASearchCV,
+            estimator,
+            cv=2,
+            param_grid={"scale": Categorical([1])},
+            scoring=lambda model, X: model.transform(X).mean(),
+        ).set_callbacks(observer)
+        np.testing.assert_allclose(
+            search.fit_transform(rows, sample_weight=weights), rows * weights[:, None]
+        )
+    phases = {event[1]: event[4] for event in observer.events if event[0] == "begin"}
+    assert phases["search"] is None
+    np.testing.assert_array_equal(phases["refit-with-best-params"]["sample_weight"], weights)
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_winner_local_sklearn_callback_can_run_without_a_search_observer(search_type):
+    pytest.importorskip("sklearn.callback")
+    observer = _FitEvents()
+    observer.max_propagation_depth = 0
+    estimator = make_pipeline(DecisionTreeClassifier(random_state=17)).set_callbacks(observer)
+    params = (
+        {"param_grid": {"decisiontreeclassifier__max_depth": Categorical([1, 2])}}
+        if search_type is GASearchCV
+        else {}
+    )
+    search = _small_search(search_type, estimator, cv=2, **params)
+    make_pipeline(search).fit(X[:64], y[:64])
+    observed = [event[2] for event in observer.events if event[:2] == ("begin", "fit")]
+    assert any(len(data) == 32 for data in observed)
+    assert len(observed[-1]) == 64
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_sklearn_scoring_monitor_records_the_refitted_training_score(search_type):
+    monitor = pytest.importorskip("sklearn.callback").ScoringMonitor(scoring="accuracy")
+    params = {"param_grid": {"max_depth": Categorical([1, 2])}} if search_type is GASearchCV else {}
+    search = _small_search(search_type, DecisionTreeClassifier(random_state=17), cv=2, **params)
+    features, labels = X[:64], y[:64]
+    weights = np.linspace(1, 2, len(labels))
+    search.set_callbacks(monitor).fit(features, labels, sample_weight=weights)
+    expected = accuracy_score(labels, search.predict(features), sample_weight=weights)
+    rows = monitor.get_logs().data
+    assert [(row["task_name"], row["accuracy"]) for row in rows] == [
+        ("fit", pytest.approx(expected))
+    ]
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_sklearn_fit_callbacks_tear_down_after_failure(search_type):
+    pytest.importorskip("sklearn.callback")
+    params = (
+        {"param_grid": {"criterion": Categorical(["gini"])}} if search_type is GASearchCV else {}
+    )
+    invalid = DecisionTreeClassifier(max_depth=0)
+    search = _small_search(search_type, invalid, cv=2, **params)
+    observer = _FitEvents()
+    search.set_callbacks(observer)
+    with pytest.raises(ValueError, match="max_depth"):
+        search.fit(X[:64], y[:64])
+    assert [event[:2] for event in observer.events] == [
+        ("setup", "fit"),
+        ("begin", "fit"),
+        ("begin", "search"),
+        ("teardown", "fit"),
+    ]
+    observer.events.clear()
+    search.set_params(estimator__max_depth=2).fit(X[:64], y[:64])
+    assert observer.events[-2:] == [("end", "fit"), ("teardown", "fit")]
+
+
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 def test_weighted_ensemble_fit_follows_the_base_estimator(search_type):
     from sklearn.datasets import make_classification

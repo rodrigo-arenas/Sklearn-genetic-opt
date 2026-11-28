@@ -154,6 +154,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | Method | Description |
 |--------|-------------|
 | `fit(X, y=None, callbacks=None, groups=None, **fit_params)` | Run the genetic feature selection |
+| `set_callbacks(*callbacks)` | Register [native scikit-learn fit observers](../guide/callbacks#observe-a-fit-with-scikit-learn-callbacks) on scikit-learn 1.9 or later. |
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked feature masks as a pandas DataFrame |
 | `transform(X)` | Return `X` with only the selected features |
 | `inverse_transform(X)` | Restore the original feature count by inserting zeros in removed columns |

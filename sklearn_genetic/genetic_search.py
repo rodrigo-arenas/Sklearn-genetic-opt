@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from functools import wraps
 import inspect
@@ -140,7 +140,12 @@ else:
 
 from .parameters import Criteria
 from .space import Categorical, Continuous, Integer, Space
-from ._base import GeneticEstimatorMixin, generation_history, reset_adapters as _reset_adapters
+from ._base import (
+    GeneticEstimatorMixin,
+    _with_sklearn_fit_callbacks,
+    generation_history,
+    reset_adapters as _reset_adapters,
+)
 from .backends import _validate_search_counts
 from .callbacks.validations import check_callback
 from .utils.cv_scores import (
@@ -2718,6 +2723,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         return fitness_result
 
     @_FitWithEstimatorWeights
+    @_with_sklearn_fit_callbacks
     def fit(self, X, y=None, callbacks=None, groups=None, **fit_params):
         """
         Main method of GASearchCV, starts the optimization
@@ -2750,6 +2756,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         return self._fit_search(X, y, callbacks, groups, fit_params)
 
     @available_if(_search_estimator_has("transform"))
+    @_with_sklearn_fit_callbacks
     def fit_transform(self, X, y=None, callbacks=None, groups=None, **params):
         """Search and return the refitted transformer's training representation."""
         fit_params = params
@@ -2858,7 +2865,8 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
         _restore_search_rngs(runtime.get("rng_state"))
         self.criteria_sign = _get_criteria_sign(self.criteria)
-        log, n_gen = self._run_optimizer(optimizer, runtime, checkpoint, context)
+        with self._fit_callback_task("search"):
+            log, n_gen = self._run_optimizer(optimizer, runtime, checkpoint, context)
 
         # Update the _n_iterations value as the algorithm could stop earlier due a callback
         self._n_iterations = n_gen
@@ -2888,15 +2896,17 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             targets = self._target_args(self.y_)
             if fit_transform_params is None:
                 _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
-            with self._measure_refit():
-                if fit_transform_params is None:
-                    best_estimator.fit(self.X_, *targets, **refit_params)
-                else:
-                    transformed = self._fit_transform_winner(
-                        best_estimator, targets, fit_transform_params
-                    )
-
-            self.best_estimator_ = self.estimator_ = best_estimator
+            with self._fit_callback_task(
+                "refit-with-best-params", best_estimator, params=fit_transform_params
+            ):
+                with self._measure_refit():
+                    if fit_transform_params is None:
+                        best_estimator.fit(self.X_, *targets, **refit_params)
+                    else:
+                        transformed = self._fit_transform_winner(
+                            best_estimator, targets, fit_transform_params
+                        )
+                self.best_estimator_ = self.estimator_ = best_estimator
         else:
             self.best_index_ = self._best_ranked_index()
             self.best_params_ = self._candidate_params_from_index(self.best_index_)
@@ -3962,6 +3972,7 @@ class GAFeatureSelectionCV(
         return min(matching, key=ranks.__getitem__, default=None)
 
     @_FitWithEstimatorWeights
+    @_with_sklearn_fit_callbacks
     def fit(self, X, y=None, callbacks=None, groups=None, **fit_params):
         """
         Main method of GAFeatureSelectionCV, starts the optimization
@@ -4125,7 +4136,8 @@ class GAFeatureSelectionCV(
 
         _restore_search_rngs(runtime.get("rng_state"))
         self.criteria_sign = _get_criteria_sign(self.criteria)
-        log, n_gen = self._run_optimizer(optimizer, runtime, checkpoint, context)
+        with self._fit_callback_task("search"):
+            log, n_gen = self._run_optimizer(optimizer, runtime, checkpoint, context)
 
         # Update the _n_iterations value as the algorithm could stop earlier due a callback
         self._n_iterations = n_gen
@@ -4177,29 +4189,33 @@ class GAFeatureSelectionCV(
                 self.cv_results_[f"mean_test_{self.refit_metric}"][index]
             )
 
-        if self.refit:
-            best_estimator = clone(self.estimator)
+        with ExitStack() as refit_events:
+            if self.refit:
+                best_estimator = clone(self.estimator)
+                _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
+                targets = self._target_args(self.y_)
+                trainer = self._feature_estimator(best_estimator, best_features)
+                refit_events.enter_context(
+                    self._fit_callback_task("refit-with-best-params", trainer)
+                )
+                with self._measure_refit():
+                    trainer.fit(
+                        self._select_feature_columns(best_features), *targets, **refit_params
+                    )
+                if trainer is not best_estimator:
+                    # Return the original pipeline type with the fitted, possibly cached steps.
+                    best_estimator.steps = trainer.steps
+                self.best_estimator_ = self.estimator_ = best_estimator
 
-            _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
-            targets = self._target_args(self.y_)
-            trainer = self._feature_estimator(best_estimator, best_features)
-            with self._measure_refit():
-                trainer.fit(self._select_feature_columns(best_features), *targets, **refit_params)
-            if trainer is not best_estimator:
-                # Return the original pipeline type with the fitted, possibly cached steps.
-                best_estimator.steps = trainer.steps
-
-            self.best_estimator_ = self.estimator_ = best_estimator
-
-        if optimizer is None:
-            self.hof = self._hof
-
-        self.best_features_ = self.support_ = best_features
-        self._preserved_dataframe_ = bool(preserve_frame)
-        if (raw_input and isinstance(self.X_, np.ndarray) and self.X_.dtype.kind == "O") or (
-            preserve_frame and (_mixed_nullable_frame(self.X_) or _frame_rounds_integers(self.X_))
-        ):
-            self._object_feature_values_ = True
+            if optimizer is None:
+                self.hof = self._hof
+            self.best_features_ = self.support_ = best_features
+            self._preserved_dataframe_ = bool(preserve_frame)
+            if (raw_input and isinstance(self.X_, np.ndarray) and self.X_.dtype.kind == "O") or (
+                preserve_frame
+                and (_mixed_nullable_frame(self.X_) or _frame_rounds_integers(self.X_))
+            ):
+                self._object_feature_values_ = True
         return self
 
     def _more_tags(self):

@@ -1,7 +1,9 @@
 import logging
 import pickle
+from contextlib import contextmanager, nullcontext
 from copy import copy
 from dataclasses import fields
+from functools import wraps
 from numbers import Integral
 from time import perf_counter
 
@@ -10,6 +12,14 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted
+
+try:
+    from sklearn.callback import CallbackSupportMixin, with_callbacks
+except ModuleNotFoundError as exc:  # scikit-learn < 1.9
+    if exc.name != "sklearn.callback":
+        raise
+    CallbackSupportMixin = object
+    with_callbacks = None
 
 from .config import EvolutionConfig, OptimizationConfig, RuntimeConfig
 from .schedules.validations import check_adapter
@@ -120,7 +130,34 @@ def history_record(history, index):
     return {key: values[index] for key, values in history.items()}
 
 
-class GeneticEstimatorMixin:
+def _callback_metadata(params):
+    weight = params.get("sample_weight")
+    return None if weight is None else {"sample_weight": weight}
+
+
+def _with_sklearn_fit_callbacks(method):
+    if with_callbacks is None:
+        return method
+
+    @wraps(method)
+    @with_callbacks
+    def fit(self, X, y=None, *args, **params):
+        # Native pipeline propagation registers observers on the receiving estimator.
+        # With no observers the winner can still run callbacks registered on itself.
+        if not getattr(self, "_skl_callbacks", None):
+            return method(self, X, y, *args, **params)
+        root = self._init_callback_context(max_subtasks=1 + bool(self.refit))
+        data = dict(estimator=self, X=X, y=y, metadata=_callback_metadata(params))
+        root.call_on_fit_task_begin(**data)
+        result = method(self, X, y, *args, **params)
+        # A shallow copy already has the winning model and, for selection, its mask.
+        root.call_on_fit_task_end(**data, reconstruction_attributes={} if self.refit else None)
+        return result
+
+    return fit
+
+
+class GeneticEstimatorMixin(CallbackSupportMixin):
     # ``hof`` is a DEAP HallOfFame but is part of the public, user-facing
     # result surface, so it is deliberately NOT excluded: it is plain
     # picklable data and ``test_estimator_serialization`` asserts on it.
@@ -132,6 +169,9 @@ class GeneticEstimatorMixin:
         "_optimizer_snapshot",
         "_population_pool",
         "_unrecorded_search_cv_calls",
+        "_callback_fit_ctx",
+        "_skl_callbacks_to_teardown",
+        "_parent_callback_ctx",
     }
 
     # Contract for the two serialization paths (see #297):
@@ -427,6 +467,25 @@ class GeneticEstimatorMixin:
         from ._backend_runtime import checkpoint_context
 
         return checkpoint, checkpoint_context(self, optimizer, checkpoint)
+
+    @contextmanager
+    def _fit_callback_task(self, name, recipient=None, *, params=None):
+        root = getattr(self, "_callback_fit_ctx", None)
+        if root is None:
+            yield
+            return
+        task = root.subcontext(task_name=name)
+        metadata = _callback_metadata(self._fit_params if params is None else params)
+        data = dict(estimator=self, X=self.X_, y=self.y_, metadata=metadata)
+        propagation = (
+            task.propagate_callback_context(recipient)
+            if hasattr(recipient, "set_callbacks")
+            else nullcontext()
+        )
+        with propagation:
+            task.call_on_fit_task_begin(**data)
+            yield
+        task.call_on_fit_task_end(**data)
 
     def _run_optimizer(self, optimizer, runtime, checkpoint, context):
         previous_calls = self.fit_stats_.get("cross_validate_calls", 0)
