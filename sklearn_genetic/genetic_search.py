@@ -1430,16 +1430,16 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
     Evolutionary optimization over hyperparameters.
 
     GASearchCV implements a "fit" and a "score" method.
-    It also implements "predict", "predict_proba", "decision_function",
-    "predict_log_proba" if they are implemented in the
-    estimator used.
+    After refitting, prediction and transformation methods are available
+    when the selected estimator implements them.
     The parameters of the estimator used to apply these methods are optimized
     by cross-validated search over parameter settings.
 
     Parameters
     ----------
     estimator : estimator object, default=None
-        estimator object implementing 'fit'
+        A cloneable estimator implementing ``fit``. Transformers and clusterers
+        can be optimized using their own score or an explicit scoring callable.
         Template to clone for candidate evaluation and final refit. The supplied
         object is not fitted or modified; the fitted winner is ``best_estimator_``.
 
@@ -1976,15 +1976,8 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self._validate_final_selection_top_k()
         self._validate_optimization_settings()
 
-        # Check that the estimator is compatible with scikit-learn
-        if not (
-            _is_classifier(self.estimator)
-            or _is_regressor(self.estimator)
-            or _is_outlier_detector(self.estimator)
-        ):
-            raise ValueError(
-                f"{self.estimator} is not a valid Sklearn classifier, regressor, or outlier detector"
-            )
+        if isinstance(self.estimator, type) or not callable(getattr(self.estimator, "fit", None)):
+            raise ValueError("Expected an estimator instance with a callable fit method.")
 
         self.criteria_sign = _get_criteria_sign(self.criteria)
 
@@ -2208,7 +2201,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         y : array-like of shape (n_samples,) or (n_samples, n_outputs), \
             default=None
             Pass the target for supervised estimators or pipeline steps
-            that need it. Omit y for unlabeled outlier detection.
+            that need it. Omit y for unsupervised estimators.
         callbacks: list or callable
             One or a list of the callbacks methods available in
             :class:`~sklearn_genetic.callbacks`.

@@ -15,7 +15,7 @@ This page covers the most common problems, organized by symptom.
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| `... is not a valid Sklearn classifier, regressor, or outlier detector` | An unsupported estimator was passed to `GASearchCV` | Use `GASearchCV` with a classifier, regressor, or outlier detector; for feature selection use `GAFeatureSelectionCV` |
+| `Expected an estimator instance with a callable fit method` | The hyperparameter search received a class or a value without a `fit` method | Pass an estimator instance, such as `PCA()` |
 | `Invalid param_grid entry for '...'` (value is not a space object) | A raw `list`/`tuple`/`range` was used instead of a space object | Wrap choices in `Categorical([...])` and ranges in `Integer(...)` / `Continuous(...)` |
 | `ImportError` for `mlflow` or `seaborn` | An optional dependency is not installed | `pip install "sklearn-genetic-opt[all]"` (or the specific extra) |
 | `TensorBoard` asks for TensorFlow | A legacy callback is in use | Use `LivePlot` from `sklearn_genetic.plots`, or install TensorFlow separately for the old callback |
@@ -392,8 +392,9 @@ Post-fit plots read generation history, candidate records or fitted results, dep
 
 **`... is not a valid Sklearn classifier, regressor, or outlier detector`**
 
-`GASearchCV` tunes the hyperparameters of a classifier, regressor, or outlier
-detector. If you want to select features instead, use `GAFeatureSelectionCV`:
+`GAFeatureSelectionCV` uses a classifier, regressor or outlier detector to
+evaluate feature subsets. To tune a transformer's own hyperparameters, use
+the [preprocessing search example](../api/gasearchcv#tune-a-preprocessing-step).
 
 ```python
 from sklearn_genetic import GAFeatureSelectionCV

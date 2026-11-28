@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GASearchCV` supports cloneable transformers and clusterers. A refitted
+  transformer can serve as a preprocessing step in a scikit-learn pipeline.
+  Supply a scoring callable for transformers without a default score.
+
 - A pipeline with `GAFeatureSelectionCV` can use grouped outer cross-validation
   with ungrouped feature selection. An explicit `set_fit_request(groups=None)`
   rejects routed group labels even when an inner splitter requests them.

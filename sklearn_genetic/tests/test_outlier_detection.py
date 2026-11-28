@@ -529,18 +529,29 @@ def test_outlier_detection_feature_selection_with_y_none():
     assert hasattr(ga_feature_selection, "support_")
 
 
-def test_error_handling_invalid_estimator():
-    """Test that non-outlier-detector estimators still raise appropriate errors"""
+def test_unlabeled_clusterer_search_uses_the_clusterers_own_score():
     from sklearn.cluster import KMeans
+    from sklearn.model_selection import GridSearchCV
 
-    estimator = KMeans(n_clusters=2)
-
-    param_grid = {"n_clusters": Integer(2, 5)}
-
-    with pytest.raises(ValueError) as excinfo:
-        ga_search = GASearchCV(estimator=estimator, param_grid=param_grid, cv=3)
-
-    assert "is not a valid Sklearn classifier, regressor, or outlier detector" in str(excinfo.value)
+    estimator = KMeans(n_init=1, random_state=31)
+    search = GASearchCV(
+        estimator,
+        param_grid={"n_clusters": Integer(2, 3)},
+        warm_start_configs=[{"n_clusters": 2}, {"n_clusters": 3}],
+        cv=2,
+        population_size=2,
+        generations=0,
+        n_jobs=1,
+        random_state=31,
+        verbose=False,
+        error_score="raise",
+    ).fit(X_train)
+    control = GridSearchCV(estimator, {"n_clusters": [2, 3]}, cv=2).fit(X_train)
+    assert {row["n_clusters"] for row in search.cv_results_["params"]} == {2, 3}
+    assert search.best_params_ == control.best_params_
+    assert search.best_score_ == pytest.approx(control.best_score_)
+    assert search.score(X_test) == pytest.approx(control.score(X_test))
+    np.testing.assert_array_equal(search.predict(X_test), control.predict(X_test))
 
 
 def test_cv_results_structure():

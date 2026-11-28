@@ -117,6 +117,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `fit(X, y=None, callbacks=None, groups=None, **fit_params)` | Run the genetic search |
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
 | `predict(X)` | Predict using `best_estimator_` |
+| `transform(X)` / `inverse_transform(X)` | Apply the corresponding method of the refitted transformer when it supports that operation |
 | `predict_proba(X)` | Predict class probabilities (if estimator supports it) |
 | `score(X, y=None, **params)` | Evaluate the refitted estimator using the configured scorer, or the search objective with multiple scorers. Scorer metadata requires metadata routing. |
 | `get_params()` / `set_params()` | Standard sklearn estimator interface |
@@ -221,6 +222,37 @@ print("Search CV evaluations", search.history["cross_validate_calls"])
 print("Held-out ROC AUC", search.score(X_test, y_test))
 print(search.cv_results_dataframe(columns=["params", "mean_test_score"], top_k=5))
 ```
+
+### Tune a preprocessing step
+
+A search around `PCA` can act as a transformer in a regression pipeline.
+The inner search compares component counts using PCA's held-out log likelihood.
+The outer cross-validation measures the regression pipeline on separate rows.
+
+```python
+from sklearn.datasets import load_diabetes
+from sklearn.decomposition import PCA
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn_genetic import GASearchCV
+from sklearn_genetic.space import Integer
+
+X, y = load_diabetes(return_X_y=True)
+reduce = GASearchCV(
+    PCA(), param_grid={"n_components": Integer(2, 6)}, cv=3,
+    population_size=4, generations=1, random_state=17, n_jobs=1, verbose=False,
+)
+pipeline = make_pipeline(reduce, Ridge())
+scores = cross_val_score(pipeline, X, y, cv=3, scoring="r2")
+```
+
+For a transformer without a `score` method, pass a scoring callable that
+evaluates the fitted transformer on validation data. An unlabeled search
+calls the scorer with `(estimator, X)`. A search with targets passes
+`(estimator, X, y)`. To choose preprocessing parameters by the final
+regressor's score, wrap the whole regression pipeline in `GASearchCV` and
+use step-prefixed parameter names.
 
 ## See Also
 

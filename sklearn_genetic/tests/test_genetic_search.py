@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from deap import tools
 from sklearn.base import clone
@@ -10,7 +12,6 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.utils.validation import check_is_fitted
 from sklearn.tree import DecisionTreeRegressor
-from sklearn.cluster import KMeans
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from sklearn.metrics import make_scorer
 
@@ -2182,30 +2183,64 @@ def test_wrong_criteria():
     assert str(excinfo.value) == "Criteria must be one of ['max', 'min'], got maximization instead"
 
 
-def test_wrong_estimator():
-    clf = KMeans()
-    generations = 8
-    with pytest.raises(Exception) as excinfo:
-        evolved_estimator = GASearchCV(
-            clf,
-            cv=3,
-            scoring="accuracy",
-            population_size=5,
-            generations=generations,
-            tournament_size=3,
-            elitism=False,
-            param_grid={
-                "l1_ratio": Continuous(0, 1),
-                "alpha": Continuous(1e-4, 1),
-                "average": Categorical([True, False]),
-            },
-            verbose=False,
-            criteria="maximization",
-        )
-    assert (
-        str(excinfo.value)
-        == "KMeans() is not a valid Sklearn classifier, regressor, or outlier detector"
+@pytest.mark.parametrize("invalid", [None, SimpleNamespace(fit=None), StandardScaler])
+def test_wrong_estimator(invalid):
+    with pytest.raises(ValueError, match="estimator instance.*fit"):
+        GASearchCV(invalid, param_grid={"scale": Categorical([True, False])})
+
+
+@pytest.mark.parametrize("with_scorer", [False, True])
+def test_search_can_optimize_a_transformer_inside_a_regression_pipeline(with_scorer):
+    from sklearn.decomposition import PCA, TruncatedSVD
+    from sklearn.linear_model import Ridge
+    from sklearn.model_selection import GridSearchCV
+
+    def reconstruction_score(transformer, X, y):
+        restored = transformer.inverse_transform(transformer.transform(X))
+        return -np.mean((X - restored) ** 2)
+
+    X, y = load_diabetes(return_X_y=True)
+    transformer = TruncatedSVD(random_state=17) if with_scorer else PCA()
+    scoring = reconstruction_score if with_scorer else None
+    search = GASearchCV(
+        transformer,
+        param_grid={"n_components": Categorical([1, 3])},
+        warm_start_configs=[{"n_components": 1}, {"n_components": 3}],
+        scoring=scoring,
+        cv=3,
+        population_size=2,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
     )
+    control = GridSearchCV(clone(transformer), {"n_components": [1, 3]}, scoring=scoring, cv=3)
+    pipeline = make_pipeline(search, Ridge()).fit(X[:72], y[:72])
+    reference = make_pipeline(control, Ridge()).fit(X[:72], y[:72])
+
+    assert search.best_params_ == control.best_params_
+    assert {row["n_components"] for row in search.cv_results_["params"]} == {1, 3}
+    for row, params in enumerate(search.cv_results_["params"]):
+        index = control.cv_results_["params"].index(params)
+        for fold in range(3):
+            key = f"split{fold}_test_score"
+            assert search.cv_results_[key][row] == pytest.approx(control.cv_results_[key][index])
+    reduced = search.transform(X[72:80])
+    np.testing.assert_allclose(reduced, control.transform(X[72:80]))
+    np.testing.assert_allclose(
+        search.inverse_transform(reduced), control.inverse_transform(reduced)
+    )
+    np.testing.assert_allclose(pipeline.predict(X[72:80]), reference.predict(X[72:80]))
+    search.set_params(refit=False).fit(X[:72], y[:72])
+    assert not hasattr(search, "transform")
+    assert not hasattr(search, "inverse_transform")
+
+
+def test_search_requires_scorer_for_transformer_without_score():
+    search = GASearchCV(StandardScaler(), param_grid={"with_mean": Categorical([False, True])})
+    with pytest.raises(TypeError, match="score.*method"):
+        search.fit(X_train[:16])
 
 
 def test_wrong_get_item():
