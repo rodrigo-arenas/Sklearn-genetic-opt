@@ -185,6 +185,62 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
 
 
 @pytest.mark.parametrize(
+    "mask, nullable_dtype, region_dtype",
+    [
+        ([True, False], "Int64", "category"),
+        ([False, True], "Int64", "category"),
+        ([True, True], "Int64", "category"),
+        ([True, True], "Int64", "object"),
+        ([True, True], "string", "category"),
+    ],
+)
+def test_pipeline_transforms_nullable_and_categorical_columns(mask, nullable_dtype, region_dtype):
+    import pandas as pd
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import OneHotEncoder
+
+    visits = [2**53, 2**53 + 1, None, 4] * 12
+    X = pd.DataFrame(
+        {
+            "visits": pd.array(visits, dtype=nullable_dtype),
+            "region": pd.Series(["west", None, "east", np.nan] * 12, dtype=region_dtype),
+        }
+    )
+    y = np.arange(len(X)) % 3
+    selector = GAFeatureSelectionCV(
+        DummyClassifier(),
+        cv=2,
+        refit=False,
+        preserve_dataframe=True,
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    )
+    pipeline = make_pipeline(selector, OneHotEncoder(handle_unknown="ignore"))
+    fit_params = {"gafeatureselectioncv__callbacks": CVBudgetStopping(1)}
+    encoded = pipeline.fit_transform(X.iloc[:-8], y[:-8], **fit_params)
+    reference = OneHotEncoder(handle_unknown="ignore")
+    selected = np.column_stack(
+        (
+            X["visits"].to_numpy(dtype=object, na_value=np.nan),
+            X["region"].to_numpy(dtype=object),
+        )
+    )[:, mask]
+    np.testing.assert_array_equal(
+        encoded.toarray(), reference.fit_transform(selected[:-8]).toarray()
+    )
+    np.testing.assert_array_equal(
+        pipeline.transform(X.iloc[-8:]).toarray(), reference.transform(selected[-8:]).toarray()
+    )
+    with pytest.raises(ValueError, match="feature names should match"):
+        pipeline.transform(X.iloc[:, ::-1])
+
+
+@pytest.mark.parametrize(
     "engine", ["deap", pytest.param("scipy", marks=requires_scipy_backend), *BACKENDS]
 )
 def test_feature_dataframe_checkpoint_retains_input_mode(engine, tmp_path):

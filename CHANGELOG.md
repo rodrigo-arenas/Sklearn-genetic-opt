@@ -7,6 +7,11 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- In DataFrame-preserving feature selection, a selector inside a pipeline can
+  return a NumPy array from mixed nullable and categorical columns. It preserves
+  large integer IDs and keeps distinct categories such as `None` and `np.nan`
+  in object columns.
+
 - `GAFeatureSelectionCV.score` accepts metadata requested by its objective
   scorer, including per-row costs for held-out predictions. The selector keeps
   its own sample-weight request for the outer evaluation. Both searches retain

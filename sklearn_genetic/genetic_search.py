@@ -87,6 +87,7 @@ def _default_outlier_scorer(estimator, X, y=None, sample_weight=None):
 
 from sklearn.feature_selection import SelectorMixin
 from sklearn.utils import _safe_indexing, check_array, check_X_y, check_random_state
+from sklearn.utils._set_output import _get_output_config
 from sklearn.utils.metadata_routing import (
     MetadataRequest,
     MetadataRouter,
@@ -4039,6 +4040,23 @@ class GAFeatureSelectionCV(
     def transform(self, X):
         """Keep the selected features, returning CSR for sparse input."""
         if (
+            getattr(self, "_preserved_dataframe_", False)
+            and isinstance(X, pd.DataFrame)
+            and _get_output_config("transform", estimator=self)["dense"] == "default"
+        ):
+            dtypes = X.dtypes
+            if any(getattr(dtype, "na_value", None) is pd.NA for dtype in dtypes) and not all(
+                pd.api.types.is_numeric_dtype(dtype) for dtype in dtypes
+            ):
+                # Coercing a mixed frame before selecting can cast category
+                # labels to float or lose precision in nullable integer IDs.
+                selected = self._transform_dataframe(X)
+                values = selected.to_numpy(dtype=object, copy=True)
+                for col, (_, series) in enumerate(selected.items()):
+                    if getattr(series.dtype, "na_value", None) is pd.NA:
+                        values[series.isna().to_numpy(), col] = np.nan
+                return values
+        if (
             type(X) not in (csc_matrix, csc_array)
             or X.nnz < _CSC_TRANSFORM_MIN_ENTRIES
             or type(self) is not GAFeatureSelectionCV
@@ -4114,6 +4132,14 @@ class GAFeatureSelectionCV(
         restored[:, support] = selected
         return restored
 
+    def _transform_dataframe(self, X):
+        _check_feature_dataframe(X)
+        if validate_data is None:
+            self._validate_data(X, reset=False, cast_to_ndarray=False)
+        else:
+            validate_data(self, X, reset=False, skip_check_array=True)
+        return self._transform(X)
+
     def _transform_for_prediction(self, X):
         if not self._fitted:
             raise NotFittedError(
@@ -4122,12 +4148,7 @@ class GAFeatureSelectionCV(
                 f"arguments before using this estimator."
             )
         if getattr(self, "_preserved_dataframe_", False):
-            _check_feature_dataframe(X)
-            if validate_data is None:
-                self._validate_data(X, reset=False, cast_to_ndarray=False)
-            else:
-                validate_data(self, X, reset=False, skip_check_array=True)
-            return self._transform(X)
+            return self._transform_dataframe(X)
         # Keep compressed inputs in their existing format for the wrapped estimator.
         finite = "allow-nan" if _allows_nan(self) else True
         options = {

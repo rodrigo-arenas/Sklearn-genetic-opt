@@ -246,6 +246,13 @@ preprocessing must adapt to the columns in each mask. A fixed list of
 required names can fail if a candidate drops one of those columns. See the
 [dtype-based preprocessing example](../examples/categorical-feature-selection#route-columns-by-dtype).
 
+With this setting, a pipeline such as `make_pipeline(selector, OneHotEncoder())`
+can consume mixed categorical and nullable pandas columns with the default
+NumPy output. When a dtype uses `pd.NA` and the frame includes nonnumeric
+columns, the selector returns an object array. Missing values in nullable
+columns become `np.nan`, and integer IDs retain their precision. Choose
+`selector.set_output(transform="pandas")` to keep the pandas dtypes and row index.
+
 `score(X, y)` evaluates the refitted estimator on new data. Read
 `cv_results_["features"][best_index_]` to find the selected mask in the search
 results. Without finalist validation, standard refit and `refit=False`
