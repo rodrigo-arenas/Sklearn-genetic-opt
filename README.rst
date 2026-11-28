@@ -128,7 +128,7 @@ network search progressed and which candidates finished near the top.
 .. image:: https://raw.githubusercontent.com/rodrigo-arenas/Sklearn-genetic-opt/master/docs-vitepress/public/images/basic_usage_mlp_search_overview.png
    :alt: Digits search dashboard with fitness by generation, population diversity, optimizer events and top candidate scores
    :width: 720
-   :target: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/guide/basic-usage
+   :target: https://sklearngeneticopt.rodrigo-arenas.com/stable/guide/basic-usage
 
 What changed in 0.18.0
 ----------------------
@@ -177,16 +177,16 @@ machine-readable metadata. For BibTeX, use:
    :target: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/LICENSE
 
 .. _stable documentation: https://sklearngeneticopt.rodrigo-arenas.com/stable/
-.. _backend tutorial: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/tutorials/optimizer-backends
-.. _benchmarks: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/benchmarks/optimizer-catalog
-.. _engine reference: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/api/optimizer-backends
-.. _plugin protocol: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/api/algorithms#optimizer-plugins
-.. _digits walkthrough: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/guide/basic-usage
-.. _GASearchCV: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/api/gasearchcv
-.. _GAFeatureSelectionCV: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/api/gafeatureselectioncv
-.. _search space: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/api/space
-.. _checkpoint recipe: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/recipes/advanced/checkpointing
-.. _plot gallery: https://sklearngeneticopt.rodrigo-arenas.com/versions/0.16/examples/plotting-gallery
+.. _backend tutorial: https://sklearngeneticopt.rodrigo-arenas.com/stable/tutorials/optimizer-backends
+.. _benchmarks: https://sklearngeneticopt.rodrigo-arenas.com/stable/benchmarks/optimizer-catalog
+.. _engine reference: https://sklearngeneticopt.rodrigo-arenas.com/stable/api/optimizer-backends
+.. _plugin protocol: https://sklearngeneticopt.rodrigo-arenas.com/stable/api/algorithms#optimizer-plugins
+.. _digits walkthrough: https://sklearngeneticopt.rodrigo-arenas.com/stable/guide/basic-usage
+.. _GASearchCV: https://sklearngeneticopt.rodrigo-arenas.com/stable/api/gasearchcv
+.. _GAFeatureSelectionCV: https://sklearngeneticopt.rodrigo-arenas.com/stable/api/gafeatureselectioncv
+.. _search space: https://sklearngeneticopt.rodrigo-arenas.com/stable/api/space
+.. _checkpoint recipe: https://sklearngeneticopt.rodrigo-arenas.com/stable/recipes/advanced/checkpointing
+.. _plot gallery: https://sklearngeneticopt.rodrigo-arenas.com/stable/examples/plotting-gallery
 .. _contributor guide: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/CONTRIBUTING.md
 .. _release notes: https://sklearngeneticopt.rodrigo-arenas.com/stable/release-notes
 .. _software citation: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/CITATION.cff
