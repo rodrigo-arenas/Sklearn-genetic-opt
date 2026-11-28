@@ -141,6 +141,10 @@ weights to the detector. For example, configure
 `OneClassSVM().set_fit_request(sample_weight="training_weight")` and call
 `pipeline.fit(X_train, training_weight=weights)`. Each fold fits the detector
 with its training weights and evaluates the default anomaly score on its validation rows.
+After refit, call `pipeline.score(X_test)` for the mean score or
+`pipeline.score(X_test, sample_weight=test_weights)` for a weighted mean
+over the held-out samples.
+
 Pass `groups` through a pipeline or outer cross-validation when the search
 splitter or active finalist splitter requests group labels. For example,
 `cv=3, final_selection=True, final_selection_cv=GroupKFold(4)` uses ordinary

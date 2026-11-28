@@ -80,6 +80,7 @@ def _default_outlier_scorer(estimator, X, y=None, sample_weight=None):
 from sklearn.feature_selection import SelectorMixin
 from sklearn.utils import check_array, check_X_y, check_random_state
 from sklearn.utils.metadata_routing import (
+    MetadataRequest,
     MetadataRouter,
     MethodMapping,
     WARN,
@@ -2403,11 +2404,22 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             return scorer, "score"
         return super()._get_scorers()
 
+    def _add_score_routing(self, router, scorer):
+        if scorer is _default_outlier_scorer:
+            scorer = MetadataRequest(owner=type(self).__name__)
+            scorer.score.add_request(param="sample_weight", alias=True)
+        return router.add(
+            scorer=scorer, method_mapping=MethodMapping().add(caller="score", callee="score")
+        )
+
     def get_metadata_routing(self):
-        """Expose explicit fit requests alongside scikit-learn's CV routing."""
+        """Expose fit, scoring and prediction requests to parent estimators."""
         # BaseSearchCV already advertises the search splitter's requests.
         request = self._group_metadata_request()
         router = super().get_metadata_routing()
+        if self.refit and self.scoring is None and _is_outlier_detector(self.estimator):
+            # Weights passed to score apply to held-out rows, independently of fit requests.
+            self._add_score_routing(router, _default_outlier_scorer)
         if isinstance(request.fit.requests.get("groups"), str):
             # fit passes the aliased groups to both splitters. A concurrent
             # request from cv would also claim the outer splitter's groups.
@@ -2433,10 +2445,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         scorer = self.scorer_[self.refit_metric] if self.multimetric_ else self.scorer_
         if params:
             _raise_for_params(params, self, "score")
-            router = MetadataRouter(owner=type(self).__name__).add(
-                scorer=scorer,
-                method_mapping=MethodMapping().add(caller="score", callee="score"),
-            )
+            router = self._add_score_routing(MetadataRouter(owner=type(self).__name__), scorer)
             params = process_routing(router, "score", **params).scorer.score
         return scorer(self.best_estimator_, X, *targets, **params)
 

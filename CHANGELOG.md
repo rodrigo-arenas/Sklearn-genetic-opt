@@ -9,6 +9,8 @@ for upgrade guidance and links to the API examples.
 
 - A pipeline can route training weights to an outlier detector inside
   `GASearchCV` while using the default anomaly scorer on unlabeled validation folds.
+  After refit, `pipeline.score(X)` returns the mean anomaly score. Pass
+  `sample_weight` to compute a weighted mean on the evaluation samples.
 
 - Both searches forward prediction arguments to the refitted estimator, including
   `return_std` for Bayesian regression. Pipelines can route prediction metadata
