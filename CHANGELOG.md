@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GAFeatureSelectionCV` supports cached pipelines beginning with a cloneable
+  custom numeric transformer that has no scikit-learn tags, including CSR inputs.
+
 - `GASearchCV.fit(X)` accepts a pipeline whose search space removes the
   need for labels, including replacements inside nested preprocessing steps.
   Mixed supervised and unsupervised candidates respect `error_score`.

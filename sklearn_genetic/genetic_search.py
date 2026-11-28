@@ -143,7 +143,7 @@ except ImportError:  # scikit-learn 1.5
     from sklearn.model_selection._search import _estimator_has as _search_estimator_has
 
 try:
-    from sklearn.utils import get_tags
+    from sklearn.utils import InputTags, _tags, get_tags
     from sklearn.utils.validation import validate_data
 except ImportError:  # scikit-learn 1.5
     from sklearn.utils._tags import _safe_tags
@@ -200,10 +200,18 @@ _CSC_TRANSFORM_MIN_ENTRIES = 16_384
 _FEATURE_ENSEMBLES = (VotingClassifier, VotingRegressor, StackingClassifier, StackingRegressor)
 
 
+def _feature_input_tags(estimator):
+    # scikit-learn 1.6 can also read the legacy tag protocol. Newer versions
+    # require modern tags for inspection even when Pipeline can fit the step.
+    if hasattr(estimator, "__sklearn_tags__") or hasattr(_tags, "_safe_tags"):
+        return get_tags(estimator).input_tags
+    return InputTags()
+
+
 def _allows_nan(estimator):
     if validate_data is None:
         return _safe_tags(estimator, key="allow_nan")
-    return get_tags(estimator).input_tags.allow_nan
+    return _feature_input_tags(estimator).allow_nan
 
 
 def _pipeline_layout_requires_target(steps, grid):
@@ -385,7 +393,7 @@ def _check_feature_selection_input(estimator):
     if validate_data is None:
         pairwise = _safe_tags(first, key="pairwise")
     else:
-        pairwise = get_tags(first).input_tags.pairwise
+        pairwise = _feature_input_tags(first).pairwise
     if pairwise:
         raise ValueError(
             "GAFeatureSelectionCV requires original feature columns. "
@@ -661,7 +669,7 @@ def _feature_input_capabilities(estimator):
             "2darray" in kinds and ("categorical" in kinds or "string" in kinds),
             tags["allow_nan"],
         )
-    inputs = get_tags(estimator).input_tags
+    inputs = _feature_input_tags(estimator)
     return inputs.two_d_array and (inputs.categorical or inputs.string), inputs.allow_nan
 
 
@@ -701,10 +709,7 @@ def _has_parallel_preprocessing(estimator, *, ensemble_member=False):
             first, lambda model: _has_parallel_preprocessing(model, ensemble_member=True)
         )
     return type(first) in (ColumnTransformer, FeatureUnion) or (
-        ensemble_member
-        and first is not None
-        and (validate_data is None or hasattr(first, "__sklearn_tags__"))
-        and _feature_input_capabilities(first)[0]
+        ensemble_member and first is not None and _feature_input_capabilities(first)[0]
     )
 
 
@@ -4908,7 +4913,7 @@ class GAFeatureSelectionCV(
         inputs = (
             wrapped.input_tags
             if first is None or first is self.estimator
-            else get_tags(first).input_tags
+            else _feature_input_tags(first)
         )
         # The first pipeline step receives the selected raw values and can
         # impute them before they reach a downstream estimator.

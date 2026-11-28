@@ -254,6 +254,11 @@ The selector also exposes the target requirements of its estimator to
 scikit-learn. For example, a pipeline ending in `GammaRegressor` requires
 positive targets.
 
+A custom numeric transformer can be the first step in a cached pipeline.
+It needs the usual cloning, `fit` and `transform` methods. When the transformer
+provides no input tags, the selector accepts finite numeric feature matrices.
+The pipeline fits its own copy of the transformer on each training fold.
+
 Encoders can distinguish category codes such as `"01"` and `"1"`. In a fixed
 numeric pipeline, fitting on an object array of integer IDs preserves values
 that float64 would round. Object arrays mixing integers and floats use the

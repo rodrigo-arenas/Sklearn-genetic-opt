@@ -1650,6 +1650,38 @@ def test_adaboost_numeric_pipeline_accepts_numeric_object_arrays():
     np.testing.assert_allclose(selector.predict(X[60:65]), native.predict(X[60:65, mask]))
 
 
+class _PlainScaler:
+    def get_params(self, deep=True):
+        return {}
+
+    def fit(self, X, y=None):
+        self.scaler_ = StandardScaler(with_mean=False).fit(X)
+        return self
+
+    def transform(self, X):
+        return self.scaler_.transform(X)
+
+
+@pytest.mark.parametrize("data_format", ["dense", "csr"])
+def test_cached_pipeline_accepts_a_cloneable_transformer_without_tags(tmp_path, data_format):
+    features, labels = load_iris(return_X_y=True)
+    train, test = train_test_split(np.arange(len(features)), stratify=labels, random_state=11)
+    if data_format == "csr":
+        features = sparse.csr_matrix(features)
+    scaler = _PlainScaler()
+    model = make_pipeline(scaler, KNeighborsClassifier(n_neighbors=3), memory=str(tmp_path))
+    selector = _fit_small_feature_selector(model, features[train], labels[train])
+    mask = selector.get_support()
+    native = clone(model).set_params(memory=None)
+    expected = cross_val_score(native, features[train][:, mask], labels[train], cv=2)
+    assert selector.best_score_ == pytest.approx(expected.mean())
+    native.fit(features[train][:, mask], labels[train])
+    np.testing.assert_array_equal(
+        selector.predict(features[test]), native.predict(features[test][:, mask])
+    )
+    assert not hasattr(scaler, "scaler_")
+
+
 def test_adaboost_can_fit_a_custom_regressor_without_estimator_tags():
     from sklearn.ensemble import AdaBoostRegressor
 
