@@ -254,6 +254,7 @@ class GeneticEstimatorMixin:
             "_fit_params",
             "_cv_splits",
             "_explicit_finalist_cv",
+            "_sklearn_output_config",
         }:
             self.__dict__.pop(key, None)
         self.optimizer_backend = "deap"
@@ -399,6 +400,13 @@ class GeneticEstimatorMixin:
         )
 
         checkpoint = load_search_checkpoint(self.callbacks, optimizer)
+        if checkpoint is not None and checkpoint.get("candidate_transform_output") != getattr(
+            self, "_candidate_transform_output", None
+        ):
+            raise ValueError(
+                "Candidate set_output configuration differs from the checkpoint. "
+                "Restore the saved output format or use a new checkpoint path."
+            )
         self._route_candidate_groups = checkpoint is None or checkpoint.get(
             "routes_candidate_groups", False
         )

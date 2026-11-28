@@ -49,6 +49,19 @@ X = data["data"]
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.33, random_state=42)
 
 
+def _small_search(search_type, estimator, **options):
+    return search_type(
+        estimator,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+        **options,
+    )
+
+
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 @pytest.mark.parametrize("multimetric", [False, True])
 def test_cv_results_dataframe(search_type, multimetric):
@@ -2236,11 +2249,13 @@ def test_search_can_optimize_a_transformer_inside_a_regression_pipeline(with_sco
     assert not hasattr(search, "transform")
     assert not hasattr(search, "inverse_transform")
     assert not hasattr(search, "get_feature_names_out")
+    assert not hasattr(search, "set_output")
 
 
 @pytest.mark.parametrize("as_frame", [False, True])
 def test_column_transformer_names_match_the_searched_encoding(as_frame):
     from scipy.sparse import issparse
+    from sklearn import config_context
     from sklearn.compose import ColumnTransformer
     from sklearn.preprocessing import OneHotEncoder
 
@@ -2281,6 +2296,141 @@ def test_column_transformer_names_match_the_searched_encoding(as_frame):
         )
         with pytest.raises(ValueError, match="input_features"):
             fitted.get_feature_names_out(["other"])
+    columns.set_output(transform="pandas")
+    with pytest.raises(ValueError, match="sparse"):
+        columns.transform(X)
+    with config_context(transform_output="pandas"):
+        assert issparse(columns.set_output(transform="default").transform(X))
+
+
+def test_column_transformer_clones_search_output_config_and_preserves_row_index():
+    from sklearn.compose import ColumnTransformer
+    from sklearn.decomposition import PCA
+
+    frame = pd.DataFrame(
+        load_diabetes(return_X_y=True)[0][:24, :3],
+        columns=["height", "width", "mass"],
+        index=np.arange(24) * 3,
+    )
+    held_out = frame.iloc[[7, 2, 11]]
+    template = PCA(n_components=2)
+    search = _small_search(
+        GASearchCV,
+        template,
+        param_grid={"n_components": Categorical([1])},
+        cv=2,
+    )
+    columns = ColumnTransformer(
+        [("reduced", search, ["height", "width"])], remainder="passthrough"
+    ).set_output(transform="pandas")
+    fitted = clone(columns).fit(frame)
+    actual = fitted.transform(held_out)
+    assert actual.columns.tolist() == ["reduced__pca0", "remainder__mass"]
+    pd.testing.assert_index_equal(actual.index, held_out.index)
+    np.testing.assert_allclose(actual["remainder__mass"], held_out["mass"])
+
+    branch = fitted.named_transformers_["reduced"]
+    inputs = held_out[["height", "width"]]
+    projected = branch.set_output(transform=None).transform(inputs)
+    assert projected.columns.tolist() == ["pca0"]
+    pd.testing.assert_index_equal(projected.index, held_out.index)
+    np.testing.assert_allclose(projected["pca0"], actual["reduced__pca0"])
+    pd.testing.assert_frame_equal(branch.best_estimator_.transform(inputs), projected)
+    raw = branch.set_output(transform="default").transform(inputs)
+    assert isinstance(raw, np.ndarray)
+    np.testing.assert_allclose(raw, projected)
+    assert isinstance(clone(template).fit_transform(inputs), np.ndarray)
+
+
+def test_search_configures_replaced_preprocessing_before_candidate_and_finalist_fits():
+    from sklearn.compose import ColumnTransformer
+    from sklearn.feature_extraction import FeatureHasher
+    from sklearn.pipeline import Pipeline
+
+    frame = pd.DataFrame(X_train[:36, :2], columns=["height", "width"])
+    scaler = StandardScaler()
+    template = Pipeline(
+        [
+            ("scale", "passthrough"),
+            ("choose", ColumnTransformer([("height", "passthrough", ["height"])])),
+        ]
+    )
+
+    def objective(estimator, X):
+        output = estimator.transform(X)
+        assert output.columns.tolist() == ["height__height"]
+        return float(len(output))
+
+    search = _small_search(
+        GASearchCV,
+        template,
+        param_grid={"scale": Categorical([scaler])},
+        scoring=objective,
+        cv=3,
+        final_selection=True,
+        final_selection_top_k=1,
+        final_selection_cv=2,
+    ).set_output(transform="pandas")
+    search.fit(frame)
+    np.testing.assert_array_equal(search.cv_results_["mean_test_score"], 12)
+    np.testing.assert_array_equal(
+        search.final_selection_results_["candidates"][0]["cv_scores"], [18, 18]
+    )
+    assert search.transform(frame).columns.tolist() == ["height__height"]
+    assert isinstance(clone(scaler).fit_transform(frame), np.ndarray)
+    search.set_params(param_grid={"scale": Categorical([FeatureHasher()])})
+    with pytest.raises(ValueError, match="set_output"):
+        search.fit(frame)
+
+
+@pytest.mark.parametrize("saved_frame", [False, True])
+def test_loading_search_restores_its_transform_output(tmp_path, saved_frame):
+    from sklearn.decomposition import PCA
+
+    model = _small_search(
+        GASearchCV,
+        PCA(),
+        param_grid={"n_components": Categorical([1])},
+        cv=2,
+    )
+    saved = clone(model)
+    if saved_frame:
+        saved.set_output(transform="pandas")
+    path = tmp_path / "transformer.pkl"
+    saved.save(path)
+    model.set_output(transform="default" if saved_frame else "pandas").load(path)
+    X = load_diabetes(return_X_y=True)[0][:24, :2]
+    result = clone(model).fit(X).transform(X)
+    assert isinstance(result, pd.DataFrame) == saved_frame
+
+
+def test_search_passes_dataframe_columns_to_a_pipeline_classifier():
+    from sklearn.datasets import load_iris
+
+    frame, labels = load_iris(return_X_y=True, as_frame=True)
+    template = make_pipeline(StandardScaler(), DecisionTreeClassifier(random_state=17))
+    search = (
+        _small_search(
+            GASearchCV,
+            template,
+            param_grid={"decisiontreeclassifier__max_depth": Categorical([2])},
+            cv=2,
+        )
+        .set_output(transform="pandas")
+        .fit(frame, labels)
+    )
+    assert not hasattr(search, "transform")
+    np.testing.assert_array_equal(search.best_estimator_[-1].feature_names_in_, frame.columns)
+    native = clone(template).set_params(decisiontreeclassifier__max_depth=2)
+    native.set_output(transform="pandas").fit(frame, labels)
+    np.testing.assert_array_equal(search.predict(frame), native.predict(frame))
+    search.set_params(
+        estimator=DecisionTreeClassifier(random_state=17),
+        param_grid={"max_depth": Categorical([2])},
+    ).fit(frame, labels)
+    assert not hasattr(search, "set_output")
+    expected = DecisionTreeClassifier(random_state=17, max_depth=2).fit(frame, labels)
+    np.testing.assert_array_equal(search.predict(frame), expected.predict(frame))
 
 
 @pytest.mark.parametrize("named_template", [False, True])
@@ -3022,19 +3172,6 @@ def test_gasearch_routes_groups_within_outer_validation(backend, grouped_search,
         np.testing.assert_array_equal(candidate["cv_scores"], expected)
 
 
-def _group_routing_search(search_type, estimator, **options):
-    return search_type(
-        estimator,
-        population_size=4,
-        generations=0,
-        n_jobs=1,
-        random_state=17,
-        verbose=False,
-        error_score="raise",
-        **options,
-    )
-
-
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 def test_nested_grid_search_receives_training_groups_at_each_stage(search_type):
     from sklearn import config_context
@@ -3064,7 +3201,7 @@ def test_nested_grid_search_receives_training_groups_at_each_stage(search_type):
         estimator = make_pipeline(DecisionTreeClassifier(random_state=17))
         params["param_grid"] = {"decisiontreeclassifier": Categorical([inner])}
     with config_context(enable_metadata_routing=True):
-        search = _group_routing_search(
+        search = _small_search(
             search_type,
             estimator,
             cv=GroupKFold(3),
@@ -3092,7 +3229,7 @@ def test_candidate_scorer_can_request_held_out_groups(search_type):
 
     with config_context(enable_metadata_routing=True):
         scorer = make_scorer(patient_count).set_score_request(patients="groups")
-        search = _group_routing_search(
+        search = _small_search(
             search_type,
             DecisionTreeClassifier(random_state=17),
             scoring=scorer,
@@ -3119,7 +3256,7 @@ def test_replaced_pipeline_step_uses_native_default_score_requests():
     with config_context(enable_metadata_routing=True):
         candidate = GroupScoreTree(random_state=17).set_score_request(groups=True)
         template = make_pipeline(DecisionTreeClassifier(random_state=17))
-        search = _group_routing_search(
+        search = _small_search(
             GASearchCV,
             template,
             param_grid={"decisiontreeclassifier": Categorical([candidate])},
@@ -3142,7 +3279,7 @@ def test_nested_search_rejects_group_labels_matching_only_one_fold(search_type):
     from sklearn.model_selection import GridSearchCV, GroupKFold
 
     inner = GridSearchCV(DecisionTreeClassifier(), {"max_depth": [1]}, cv=GroupKFold(2))
-    search = _group_routing_search(
+    search = _small_search(
         search_type,
         inner,
         cv=2,

@@ -866,8 +866,7 @@ class _FinalSelectionMixin:
     def _score_final_candidate(self, params, cv_splits):
         local_estimator = self.estimator
         if hasattr(self, "space"):
-            local_estimator = clone(local_estimator)
-            local_estimator.set_params(**_clone_mutable_candidate_params(params))
+            local_estimator = self._candidate_estimator(params)
             X = self.X_
         else:
             # As in feature search, cross_validate clones the template for each fold.
@@ -2119,8 +2118,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             name: individual[index] for index, name in enumerate(self.space.param_grid.keys())
         }
 
-        local_estimator = clone(self.estimator)
-        local_estimator.set_params(**_clone_mutable_candidate_params(current_generation_params))
+        local_estimator = self._candidate_estimator(current_generation_params)
         if self.scorer_ is _default_outlier_scorer:
             _outlier_response(local_estimator)
 
@@ -2369,9 +2367,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             if best_score is not None:
                 self.best_score_ = best_score
 
-            best_estimator = clone(self.estimator).set_params(
-                **_clone_mutable_candidate_params(self.best_params_)
-            )
+            best_estimator = self._candidate_estimator(self.best_params_)
 
             _, refit_params = self._candidate_scoring_and_metadata(best_estimator, refit=True)
             targets = self._target_args(self.y_)
@@ -2406,6 +2402,37 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
     def feature_names_in_(self):
         """Names of the input features recorded by the refitted estimator."""
         return self.best_estimator_.feature_names_in_
+
+    @property
+    def _candidate_transform_output(self):
+        return getattr(self, "_sklearn_output_config", {}).get("transform")
+
+    def _candidate_estimator(self, params):
+        candidate = clone(self.estimator).set_params(**_clone_mutable_candidate_params(params))
+        output = self._candidate_transform_output
+        if output is not None:
+            configure = getattr(candidate, "set_output", None)
+            if callable(configure):
+                configure(transform=output)
+            elif hasattr(candidate, "transform") or hasattr(candidate, "fit_transform"):
+                raise ValueError(f"{type(candidate).__name__} does not support set_output")
+        return candidate
+
+    def _can_set_output(self):
+        estimator = getattr(self, "best_estimator_", self.estimator)
+        return self.refit and callable(getattr(estimator, "set_output", None))
+
+    @available_if(_can_set_output)
+    def set_output(self, *, transform=None):
+        """Configure transformer output for candidate fits and the refitted winner."""
+        if transform is not None:
+            estimator = getattr(self, "best_estimator_", None)
+            if estimator is None:
+                # Validate nested steps without configuring a caller's shared template.
+                estimator = clone(self.estimator)
+            estimator.set_output(transform=transform)
+            self._sklearn_output_config = {"transform": transform}
+        return self
 
     def _can_get_feature_names_out(self):
         estimator = getattr(self, "best_estimator_", self.estimator)

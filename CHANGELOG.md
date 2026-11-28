@@ -7,6 +7,11 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GASearchCV.set_output` configures transformers inside candidate pipelines,
+  during finalist validation and on the refitted estimator. A searched
+  transformer can now be used in a `ColumnTransformer` configured for
+  pandas or Polars output.
+
 - Both searches route group labels to nested estimators and scorers that request
   them. A wrapped `GridSearchCV` can use `GroupKFold` inside candidate and
   finalist evaluation and during the final refit.

@@ -118,6 +118,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
 | `predict(X, **params)` | Predict using `best_estimator_`. For example, `mean, std = search.predict(X, return_std=True)` with `BayesianRidge`. With metadata routing enabled, request the parameter on the regressor using `set_predict_request(return_std=True)`. |
 | `transform(X)` / `inverse_transform(X)` | Apply the corresponding method of the refitted transformer when it supports that operation |
+| `set_output(*, transform=None)` | Configure a wrapped estimator that supports `set_output` with refitting enabled. Pass `"pandas"`, `"polars"` or `"default"`. Omitting the argument keeps its current setting. |
 | `get_feature_names_out(input_features=None)` | Return output column names from the refitted estimator if it implements this method. `ColumnTransformer` uses these names when combining branches. |
 | `predict_proba(X)` | Predict class probabilities (if estimator supports it) |
 | `score(X, y=None, **params)` | Evaluate the refitted estimator using the configured scorer, or the search objective with multiple scorers. Scorer metadata requires metadata routing. |
@@ -128,6 +129,21 @@ target. The search raises a `ValueError` before evaluating candidates when a
 required target is missing. When the estimator accepts an omitted target,
 call `fit(X)`. CV, refit and `score(X)` omit the target.
 See [custom scoring without labels](../examples/unlabeled-outlier-scoring).
+
+To get a DataFrame from a `ColumnTransformer` with a searched transformer
+branch, call `column_transformer.set_output(transform="pandas")`. The search
+configures each candidate after applying its parameters, so replacement
+preprocessing steps also produce DataFrames before downstream steps fit.
+For a searched classification or regression pipeline, call
+`search.set_output(transform="pandas")` to give its final estimator named columns.
+The original estimator and objects supplied through the parameter grid can
+be reused independently.
+Calling `set_output` after fitting updates the winner immediately.
+
+Use a dense transformer for pandas or Polars output. Polars 1.44.2 works with
+scikit-learn 1.5.0. That version of `ColumnTransformer` rejects Polars 2.2.0
+frames even for native transformers. Polars 2.2.0 works with scikit-learn 1.9.1.
+Resume a search checkpoint with the same explicit output setting used when it was saved.
 
 For an estimator that declares a precomputed kernel or distance input,
 pass the square matrix over training samples to `fit`. For predictions, pass the

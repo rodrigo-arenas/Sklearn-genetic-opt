@@ -6313,6 +6313,33 @@ def _mean_tree_training_weight(estimator, X, y):
     return estimator.tree_.weighted_n_node_samples[0] / estimator.tree_.n_node_samples[0]
 
 
+def _dataframe_output_score(estimator, X, y):
+    return float(hasattr(estimator.transform(X), "columns"))
+
+
+@pytest.mark.parametrize("engine", ["deap", "pymoo"])
+def test_checkpoint_requires_same_candidate_output_configuration(engine, tmp_path):
+    if engine != "deap":
+        pytest.importorskip(engine)
+    X, y = load_iris(return_X_y=True)
+    checkpoint = ModelCheckpoint(tmp_path / "output-config.pkl")
+    model = search(
+        "parameters",
+        optimizer_backend=engine,
+        param_grid={"with_mean": Categorical([True, False])},
+        scoring=_dataframe_output_score,
+    ).set_params(estimator=StandardScaler())
+    clone(model).set_output(transform="pandas").fit(
+        X, y, callbacks=[ThresholdStopping(-1), checkpoint]
+    )
+    saved = checkpoint.checkpoint_path.read_bytes()
+    with pytest.raises(ValueError, match="set_output"):
+        clone(model).fit(X, y, callbacks=checkpoint)
+    assert checkpoint.checkpoint_path.read_bytes() == saved
+    resumed = clone(model).set_output(transform="pandas").fit(X, y, callbacks=checkpoint)
+    np.testing.assert_array_equal(resumed.cv_results_["mean_test_score"], 1)
+
+
 @pytest.mark.parametrize("task", ["features", "parameters"])
 @pytest.mark.parametrize("engine", ["deap", "pymoo"])
 def test_legacy_checkpoint_preserves_splitter_only_groups(task, engine, tmp_path):
