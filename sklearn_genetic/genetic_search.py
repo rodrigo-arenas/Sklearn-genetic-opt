@@ -8,6 +8,7 @@ from math import isnan
 from numbers import Integral
 import random
 import time
+from typing import NamedTuple
 import warnings
 
 import numpy as np
@@ -460,7 +461,7 @@ def _frame_rounds_integers(frame):
     return False
 
 
-def _raw_feature_input(X, *, finite, estimator):
+def _raw_feature_input(X, *, finite, stack_passthrough):
     if isinstance(X, pd.DataFrame):
         mixed_nullable = _mixed_nullable_frame(X)
         if mixed_nullable or _frame_rounds_integers(X):
@@ -482,9 +483,10 @@ def _raw_feature_input(X, *, finite, estimator):
             raw = np.asarray(X, dtype=object)
             # A stack concatenates predictions with X using hstack. For a list
             # of strings this makes its prediction columns strings as well.
-            if _concatenates_stack_predictions(estimator) and pd.api.types.infer_dtype(
-                raw.ravel(), skipna=False
-            ) in ("string", "bytes"):
+            if stack_passthrough and pd.api.types.infer_dtype(raw.ravel(), skipna=False) in (
+                "string",
+                "bytes",
+            ):
                 return array
             return raw
         if array.dtype.kind == "f":
@@ -556,18 +558,24 @@ def _check_object_infinity(X):
             raise ValueError("Input X contains infinity.")
 
 
-def _feature_input_checks(estimator):
-    preserve_dtype, allow_nan = _feature_input_capabilities(estimator)
-    return {
-        # A numeric branch may accept strings such as "01", while a parallel
-        # encoder needs to distinguish that category from "1".
-        "dtype": (
-            None
-            if preserve_dtype or _has_parallel_preprocessing(estimator.estimator)
-            else "numeric"
-        ),
-        _FINITE_CHECK: "allow-nan" if allow_nan else True,
-    }
+class _SelectionInput(NamedTuple):
+    """How a fitted feature mask validates and projects new rows."""
+
+    raw: bool
+    allow_nan: bool
+    parallel: bool
+    stack_passthrough: bool
+
+    @classmethod
+    def from_selector(cls, selector):
+        categories, allow_nan = _feature_input_capabilities(selector)
+        parallel = _has_parallel_preprocessing(selector.estimator)
+        return cls(
+            raw=categories or parallel,
+            allow_nan=allow_nan,
+            parallel=parallel,
+            stack_passthrough=_concatenates_stack_predictions(selector.estimator),
+        )
 
 
 def _check_feature_dataframe(X):
@@ -4113,13 +4121,18 @@ class GAFeatureSelectionCV(
         if preserve_frame:
             _check_feature_dataframe(X)
         _check_feature_names(self, X, reset=True)
-        checks = _feature_input_checks(self)
-        raw_input = checks["dtype"] is None
+        input_format = _SelectionInput.from_selector(self)
+        checks = {
+            "dtype": None if input_format.raw else "numeric",
+            _FINITE_CHECK: "allow-nan" if input_format.allow_nan else True,
+        }
         if y is None and _is_outlier_detector(self.estimator):
             # Let the wrapped detector decide whether non-finite values are valid.
             checks[_FINITE_CHECK] = False
-        if raw_input and not preserve_frame:
-            X = _raw_feature_input(X, finite=checks[_FINITE_CHECK], estimator=self.estimator)
+        if input_format.raw and not preserve_frame:
+            X = _raw_feature_input(
+                X, finite=checks[_FINITE_CHECK], stack_passthrough=input_format.stack_passthrough
+            )
         # Keep compressed inputs in place; other sparse formats need column slicing.
         sparse_formats = ("csc", "csr")
         if y is None:
@@ -4153,11 +4166,7 @@ class GAFeatureSelectionCV(
         if not preserve_frame and y is None:
             self.X_ = check_array(X, accept_sparse=sparse_formats, **checks)
 
-        if (
-            not preserve_frame
-            and _has_parallel_preprocessing(self.estimator)
-            and checks[_FINITE_CHECK]
-        ):
+        if not preserve_frame and input_format.parallel and checks[_FINITE_CHECK]:
             _check_object_infinity(self.X_)
 
         self.n_features = self.X_.shape[1]
@@ -4181,6 +4190,7 @@ class GAFeatureSelectionCV(
             raise ValueError(f"{method} requires refitting the winning estimator")
         if legacy_checkpoint is not None:
             _check_feature_selection_input(self.estimator)
+            input_format = _SelectionInput.from_selector(self)
         restored_adapter_state = runtime.get("adapter_state")
         if optimizer is None:
             _validate_search_counts(self, "DEAP")
@@ -4318,7 +4328,10 @@ class GAFeatureSelectionCV(
                 self.hof = self._hof
             self.best_features_ = self.support_ = best_features
             self._preserved_dataframe_ = bool(preserve_frame)
-            if (raw_input and isinstance(self.X_, np.ndarray) and self.X_.dtype.kind == "O") or (
+            self._selection_input_ = input_format
+            if (
+                input_format.raw and isinstance(self.X_, np.ndarray) and self.X_.dtype.kind == "O"
+            ) or (
                 preserve_frame
                 and (_mixed_nullable_frame(self.X_) or _frame_rounds_integers(self.X_))
             ):
@@ -4474,6 +4487,34 @@ class GAFeatureSelectionCV(
             )
         return self.best_features_
 
+    def __getstate__(self):
+        state = super().__getstate__()
+        if state.pop("_recovered_selection_input", False):
+            # A nested selector contributes its saved state to the outer checkpoint's
+            # fingerprint. Preserve the legacy representation while it is recoverable.
+            if "best_estimator_" in state or state[
+                "_selection_input_"
+            ] == _SelectionInput.from_selector(self):
+                del state["_selection_input_"]
+        return state
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        if "best_features_" in state and "_selection_input_" not in state:
+            # Older files kept the winner even if set_params later replaced its template.
+            template = self.estimator
+            try:
+                self.estimator = getattr(self, "best_estimator_", template)
+                self._selection_input_ = _SelectionInput.from_selector(self)
+                self._recovered_selection_input = True
+            finally:
+                self.estimator = template
+
+    def _fitted_selection_input(self):
+        # Before fit, sklearn's validation still uses the configured estimator.
+        saved = getattr(self, "_selection_input_", None)
+        return _SelectionInput.from_selector(self) if saved is None else saved
+
     def transform(self, X):
         """Keep the selected features, returning CSR for sparse input."""
         named_frame = (
@@ -4486,7 +4527,14 @@ class GAFeatureSelectionCV(
             and _mixed_nullable_frame(X)
         ):
             return _nullable_frame_values(self._transform_dataframe(X))
-        composite = _has_parallel_preprocessing(self.estimator)
+        if named_frame:
+            return _SELECTOR_TRANSFORM(self, X)
+        input_format = self._fitted_selection_input()
+        finite = (
+            "allow-nan"
+            if input_format.parallel and input_format.allow_nan
+            else not input_format.allow_nan
+        )
         if (
             type(X) in (csc_matrix, csc_array)
             and X.nnz >= _CSC_TRANSFORM_MIN_ENTRIES
@@ -4499,24 +4547,10 @@ class GAFeatureSelectionCV(
                 and 2 * np.count_nonzero(support) <= support.size
             ):
                 # Validate all columns and convert only the selected CSC slice to CSR.
-                allow_nan = _allows_nan(self)
-                finite = "allow-nan" if composite and allow_nan else not allow_nan
-                reduced = self._transform_validated(X, "csc", finite)
+                reduced = self._transform_validated(X, "csc", finite, input_format)
                 return reduced.tocsr() if issparse(reduced) else reduced
 
-        if not named_frame and (
-            composite
-            or (isinstance(X, pd.DataFrame) and getattr(self, "_preserved_dataframe_", False))
-            or getattr(self, "_object_feature_values_", False)
-            or (
-                isinstance(X, (list, tuple, pd.DataFrame))
-                and _feature_input_checks(self)["dtype"] is None
-            )
-        ):
-            allow_nan = _allows_nan(self)
-            finite = "allow-nan" if composite and allow_nan else not allow_nan
-            return self._transform_validated(X, "csr", finite)
-        return _SELECTOR_TRANSFORM(self, X)
+        return self._transform_validated(X, "csr", finite, input_format)
 
     def inverse_transform(self, X):
         """Restore original column positions, filling removed columns with zeros.
@@ -4553,7 +4587,7 @@ class GAFeatureSelectionCV(
             restored = csc_array(storage, shape=shape, dtype=X.dtype)
             return csc_matrix(restored) if interface == "spmatrix" else restored
 
-        if not _allows_nan(self):
+        if not self._fitted_selection_input().allow_nan:
             return super().inverse_transform(X)
 
         support = self.get_support()
@@ -4582,17 +4616,18 @@ class GAFeatureSelectionCV(
         if getattr(self, "_preserved_dataframe_", False):
             return self._transform_dataframe(X)
         # Keep compressed inputs in their existing format for the wrapped estimator.
-        finite = "allow-nan" if _allows_nan(self) else True
-        return self._transform_validated(X, ("csr", "csc"), finite)
+        input_format = self._fitted_selection_input()
+        finite = "allow-nan" if input_format.allow_nan else True
+        return self._transform_validated(X, ("csr", "csc"), finite, input_format)
 
-    def _transform_validated(self, X, accept_sparse, finite):
+    def _transform_validated(self, X, accept_sparse, finite, input_format):
         force_object = getattr(self, "_object_feature_values_", False)
         if isinstance(X, (list, tuple, pd.DataFrame)) and (
-            force_object
-            or getattr(self, "_preserved_dataframe_", False)
-            or _feature_input_checks(self)["dtype"] is None
+            force_object or getattr(self, "_preserved_dataframe_", False) or input_format.raw
         ):
-            X = _raw_feature_input(X, finite=finite, estimator=self.estimator)
+            X = _raw_feature_input(
+                X, finite=finite, stack_passthrough=input_format.stack_passthrough
+            )
         options = {
             "reset": False,
             "dtype": None,
@@ -4603,7 +4638,7 @@ class GAFeatureSelectionCV(
             X = self._validate_data(X, **options)
         else:
             X = validate_data(self, X, **options)
-        if finite and _has_parallel_preprocessing(self.estimator):
+        if finite and input_format.parallel:
             _check_object_infinity(X)
         if force_object and isinstance(X, np.ndarray) and X.dtype.kind in "biufUS":
             # Encoders fitted on object categories also need object values at prediction.

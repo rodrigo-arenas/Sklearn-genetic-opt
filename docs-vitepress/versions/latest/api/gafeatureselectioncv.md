@@ -189,6 +189,9 @@ See the [multi-output regression example](../examples/multi-output-feature-selec
 Replacing the estimator or one of its pipeline steps with `set_params` updates
 the availability and metadata requests of `fit_predict`. Until the next fit,
 `best_estimator_` and `get_support()` describe the previous fit.
+For example, after replacing a fitted imputation pipeline, you can still pass
+rows containing missing values to `predict` and `transform` using the fitted
+mask. The next `fit` establishes the new estimator's input requirements.
 
 For clustering, use `labels = selector.fit_predict(X_train)` to obtain the
 labels assigned with the winning feature mask. For a clusterer such as

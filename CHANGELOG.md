@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- A fitted feature selector keeps its input validation and category handling
+  when `set_params` changes the estimator for the next fit.
+
 - Genetic feature selection preserves categories and sparse missing entries for
   preprocessing inside bagging classifiers and regressors.
 

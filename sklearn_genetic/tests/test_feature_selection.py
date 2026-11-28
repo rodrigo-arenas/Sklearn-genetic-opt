@@ -1350,6 +1350,85 @@ def test_stacking_passthrough_keeps_prediction_categories_with_text_lists(train_
             selector.predict_proba(held_out), native.predict_proba(features[-8:, mask])
         )
 
+    selector.set_params(estimator=make_pipeline(OneHotEncoder(), LogisticRegression()))
+    np.testing.assert_allclose(
+        selector.predict_proba(features[-8:].tolist()), native.predict_proba(features[-8:, mask])
+    )
+
+
+@pytest.mark.parametrize("refit", [False, True])
+@pytest.mark.parametrize("old_imputer", [False, True])
+def test_selected_columns_keep_the_fitted_missing_value_policy(refit, old_imputer, tmp_path):
+    import pickle
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+
+    X, y = load_iris(return_X_y=True)
+    train, test, target, _ = train_test_split(X, y, stratify=y, random_state=7)
+    test[::4] = np.nan
+    model = LogisticRegression(max_iter=300)
+    selector = GAFeatureSelectionCV(
+        make_pipeline(SimpleImputer() if old_imputer else "passthrough", model),
+        population_size=4,
+        generations=0,
+        max_features=2,
+        cv=2,
+        n_jobs=1,
+        refit=refit,
+        random_state=7,
+        verbose=False,
+        error_score="raise",
+    ).fit(train, target)
+    if old_imputer and not refit:
+        # Recover the mask's original policy from a legacy file while its template is available.
+        del selector._selection_input_
+        selector = pickle.loads(pickle.dumps(selector))
+    selector.set_params(
+        estimator__steps=[
+            ("prep", "passthrough" if old_imputer else SimpleImputer()),
+            ("model", model),
+        ]
+    )
+    if old_imputer and not refit:
+        selector = pickle.loads(pickle.dumps(selector))
+    mask = selector.get_support()
+    if old_imputer:
+        for X_new in (test, sparse.csc_matrix(test)):
+            selected = selector.transform(X_new)
+            np.testing.assert_array_equal(
+                selected.toarray() if sparse.issparse(selected) else selected, test[:, mask]
+            )
+            if refit:
+                np.testing.assert_array_equal(
+                    selector.predict(X_new), selector.best_estimator_.predict(X_new[:, mask])
+                )
+        restored = selector.inverse_transform(test[:, mask])
+        np.testing.assert_array_equal(restored[:, mask], test[:, mask])
+        if refit:
+            # A previous release saved the trained winner and the newly configured
+            # template, without separate validation settings for the fitted mask.
+            path = tmp_path / "selector.pkl"
+            selector.save(path)
+            snapshot = pickle.loads(path.read_bytes())
+            snapshot["estimator_state"].pop("_selection_input_", None)
+            path.write_bytes(pickle.dumps(snapshot))
+            loaded = clone(selector)
+            loaded.load(path)
+            np.testing.assert_array_equal(loaded.predict(test), selector.predict(test))
+    else:
+        with pytest.raises(ValueError, match="NaN"):
+            selector.transform(test)
+        with pytest.raises(ValueError, match="NaN"):
+            selector.inverse_transform(test[:, mask])
+        if refit:
+            discarded = np.flatnonzero(~mask)[0]
+            held_out = train[:3].copy()
+            held_out[:, discarded] = np.nan
+            with pytest.raises(ValueError, match="NaN"):
+                selector.predict(held_out)
+        selector.fit(train, target)
+        np.testing.assert_array_equal(selector.transform(test), test[:, selector.get_support()])
+
 
 @pytest.mark.parametrize("layout", ["union", "pipeline"])
 def test_feature_selection_passes_missing_values_through_identity_steps(layout):

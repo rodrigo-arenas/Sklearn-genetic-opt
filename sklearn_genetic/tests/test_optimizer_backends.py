@@ -678,6 +678,29 @@ def _huge_tied_score(estimator, X, y):
 
 
 @requires_scipy_backend
+@pytest.mark.parametrize("refit", [False, True])
+def test_scipy_resumes_with_a_saved_legacy_feature_selector(tmp_path, refit):
+    import pickle
+    from sklearn.pipeline import make_pipeline
+
+    X, y = load_iris(return_X_y=True)
+    selected = search("features", generations=0, refit=refit).fit(X, y)
+    # Match the state an older selector contributed to the saved configuration fingerprint.
+    del selected._selection_input_
+    outer = search(
+        "parameters",
+        optimizer_backend="scipy",
+        generations=0,
+        param_grid={"verbose": Categorical([False])},
+    ).set_params(estimator=make_pipeline(selected, DecisionTreeClassifier(random_state=33)))
+    checkpoint = ModelCheckpoint(tmp_path / "outer.pkl")
+    outer.fit(X, y, callbacks=checkpoint)
+    restored = pickle.loads(pickle.dumps(outer)).fit(X, y, callbacks=checkpoint)
+    assert restored.fit_counts_["search_cv_calls"] == 0
+    np.testing.assert_array_equal(restored.predict(X), outer.predict(X))
+
+
+@requires_scipy_backend
 @pytest.mark.parametrize("kind", ["parameters", "features"])
 def test_scipy_replays_saved_extreme_losses_before_applying_convergence(
     kind, tmp_path, monkeypatch

@@ -332,6 +332,8 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             "search_space_exhausted_",
             "feature_names_in_",
             "_preserved_dataframe_",
+            "_selection_input_",
+            "_recovered_selection_input",
             "_object_feature_values_",
             "_mask_fit_metadata",
             "_training_template_changed",
