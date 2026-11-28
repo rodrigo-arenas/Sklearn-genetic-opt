@@ -17,7 +17,12 @@ from sklearn import get_config
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
-from sklearn.ensemble import VotingClassifier, VotingRegressor
+from sklearn.ensemble import (
+    StackingClassifier,
+    StackingRegressor,
+    VotingClassifier,
+    VotingRegressor,
+)
 from sklearn.model_selection import (
     FixedThresholdClassifier,
     GroupKFold,
@@ -181,6 +186,7 @@ from .config import EvolutionConfig, OptimizationConfig, PopulationConfig, Runti
 # the inherited implementation underneath that wrapper to apply it once.
 _SELECTOR_TRANSFORM = getattr(SelectorMixin.transform, "__wrapped__", SelectorMixin.transform)
 _CSC_TRANSFORM_MIN_ENTRIES = 16_384
+_FEATURE_ENSEMBLES = (VotingClassifier, VotingRegressor, StackingClassifier, StackingRegressor)
 
 
 def _allows_nan(estimator):
@@ -303,17 +309,17 @@ def _feature_pipeline_step(estimator, *, last=False):
     return identity
 
 
-def _voting_members(estimator):
-    # An unfitted voter can be inspected or cloned before set_params supplies its
-    # learners. Let sklearn report an invalid configuration when the voter fits.
+def _ensemble_members(estimator):
+    # An unfitted ensemble can be inspected or cloned before set_params supplies
+    # its learners. Let sklearn report an invalid configuration during fit.
     if not isinstance(estimator.estimators, list) or not _has_named_steps(estimator.estimators):
-        return ()
+        return []
     active = []
     for _, member in estimator.estimators:
         if isinstance(member, str) and member == "drop":
             continue
         if not hasattr(member, "fit"):
-            return ()
+            return []
         active.append(member)
     return active
 
@@ -322,8 +328,8 @@ def _check_feature_selection_input(estimator):
     first = _feature_pipeline_step(estimator)
     if first is None:
         return
-    if type(first) in (VotingClassifier, VotingRegressor):
-        for member in _voting_members(first):
+    if type(first) in _FEATURE_ENSEMBLES:
+        for member in _ensemble_members(first):
             _check_feature_selection_input(member)
         return
     if validate_data is None:
@@ -344,8 +350,8 @@ def _feature_step_allows_nan(estimator, *, in_union=False):
         return first in ("drop", "passthrough")
     if first is None or type(first) is ColumnTransformer:
         return True
-    if type(first) in (VotingClassifier, VotingRegressor):
-        members = _voting_members(first)
+    if type(first) in _FEATURE_ENSEMBLES:
+        members = _ensemble_members(first)
         return bool(members) and all(_feature_step_allows_nan(member) for member in members)
     if type(first) is FeatureUnion:
         # Each active branch receives the same feature matrix.
@@ -370,15 +376,33 @@ def _feature_input_capabilities(estimator):
     return inputs.two_d_array and (inputs.categorical or inputs.string), inputs.allow_nan
 
 
-def _has_parallel_preprocessing(estimator, *, voting_member=False):
+def _stack_passthrough(estimator):
+    if type(estimator) not in (StackingClassifier, StackingRegressor):
+        return False
+    flag = estimator.passthrough
+    return isinstance(flag, (bool, np.bool_)) and flag
+
+
+def _concatenates_stack_predictions(estimator):
     first = _feature_pipeline_step(estimator)
-    if type(first) in (VotingClassifier, VotingRegressor):
-        return any(
-            _has_parallel_preprocessing(member, voting_member=True)
-            for member in _voting_members(first)
-        )
+    return _stack_passthrough(first) or (
+        type(first) in _FEATURE_ENSEMBLES
+        and any(_concatenates_stack_predictions(member) for member in _ensemble_members(first))
+    )
+
+
+def _has_parallel_preprocessing(estimator, *, ensemble_member=False):
+    first = _feature_pipeline_step(estimator)
+    if type(first) in _FEATURE_ENSEMBLES:
+        members = _ensemble_members(first)
+        # A stacking final estimator normally sees only out-of-fold predictions.
+        # With passthrough it also receives the original selected values.
+        final = getattr(first, "final_estimator", None)
+        if members and _stack_passthrough(first) and hasattr(final, "fit"):
+            members.append(final)
+        return any(_has_parallel_preprocessing(member, ensemble_member=True) for member in members)
     return type(first) in (ColumnTransformer, FeatureUnion) or (
-        voting_member and first is not None and _feature_input_capabilities(first)[0]
+        ensemble_member and first is not None and _feature_input_capabilities(first)[0]
     )
 
 
@@ -428,7 +452,7 @@ def _frame_rounds_integers(frame):
     return False
 
 
-def _raw_feature_input(X, *, finite):
+def _raw_feature_input(X, *, finite, estimator):
     if isinstance(X, pd.DataFrame):
         mixed_nullable = _mixed_nullable_frame(X)
         if mixed_nullable or _frame_rounds_integers(X):
@@ -447,7 +471,14 @@ def _raw_feature_input(X, *, finite):
     if isinstance(X, (list, tuple)):
         array = np.asarray(X)
         if array.dtype.kind in ("U", "S"):
-            return np.asarray(X, dtype=object)
+            raw = np.asarray(X, dtype=object)
+            # A stack concatenates predictions with X using hstack. For a list
+            # of strings this makes its prediction columns strings as well.
+            if _concatenates_stack_predictions(estimator) and pd.api.types.infer_dtype(
+                raw.ravel(), skipna=False
+            ) in ("string", "bytes"):
+                return array
+            return raw
         if array.dtype.kind == "f":
             limit = 1 << (np.finfo(array.dtype).nmant + 1)
             large = np.abs(array) >= array.dtype.type(limit)
@@ -4023,7 +4054,7 @@ class GAFeatureSelectionCV(
             # Let the wrapped detector decide whether non-finite values are valid.
             checks[_FINITE_CHECK] = False
         if raw_input and not preserve_frame:
-            X = _raw_feature_input(X, finite=checks[_FINITE_CHECK])
+            X = _raw_feature_input(X, finite=checks[_FINITE_CHECK], estimator=self.estimator)
         # Keep compressed inputs in place; other sparse formats need column slicing.
         sparse_formats = ("csc", "csr")
         if y is None:
@@ -4484,7 +4515,7 @@ class GAFeatureSelectionCV(
             or getattr(self, "_preserved_dataframe_", False)
             or _feature_input_checks(self)["dtype"] is None
         ):
-            X = _raw_feature_input(X, finite=finite)
+            X = _raw_feature_input(X, finite=finite, estimator=self.estimator)
         options = {
             "reset": False,
             "dtype": None,

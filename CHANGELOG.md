@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection supports categorical encoders and sparse imputation inside
+  stacking classifiers and regressors. A final encoder can also receive exact
+  category codes when the stack uses `passthrough=True`.
+
 - Both searches support scikit-learn 1.9 fit callbacks through `set_callbacks`.
   Native observers can follow search and refit in pipelines. `ScoringMonitor`
   can record the refitted estimator's training score on the original inputs.

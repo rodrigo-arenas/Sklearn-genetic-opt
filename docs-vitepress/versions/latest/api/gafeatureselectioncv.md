@@ -208,6 +208,17 @@ codes such as `"01"` and `"1"` even when another learner converts them to number
 For missing values, use a compatible estimator or imputation pipeline in every
 active branch. Learners set to `"drop"` do not participate.
 
+`StackingClassifier` and `StackingRegressor` also pass the selected columns
+to their base learners. For example, a stack with `cv=3` fits its base
+pipelines inside three training folds and trains the final estimator on
+their out-of-fold predictions. With `passthrough=True`, the final estimator also
+receives the selected columns, preserving category codes for a final encoder.
+When scikit-learn concatenates numeric predictions with an all-string array,
+the prediction columns also become strings. Passing the same text rows as a
+Python list preserves those categories at training and prediction time.
+An imputer in a base pipeline processes its own input. If the final estimator
+receives missing values through passthrough, its pipeline must handle them too.
+
 `CalibratedClassifierCV`, `FixedThresholdClassifier` and
 `TunedThresholdClassifierCV` can also wrap the preprocessing pipeline.
 For example, `CalibratedClassifierCV(make_pipeline(OneHotEncoder(handle_unknown="ignore"), LogisticRegression()), cv=3)`

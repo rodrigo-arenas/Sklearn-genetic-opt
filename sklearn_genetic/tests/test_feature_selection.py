@@ -319,11 +319,21 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(
 
 
 @pytest.mark.parametrize(
-    "kind", ["kernel", "distances", "pipeline", "identity", "outlier", "target_regressor", "voting"]
+    "kind",
+    [
+        "kernel",
+        "distances",
+        "pipeline",
+        "identity",
+        "outlier",
+        "target_regressor",
+        "voting",
+        "stacking",
+    ],
 )
 def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, monkeypatch):
     from sklearn.compose import TransformedTargetRegressor
-    from sklearn.ensemble import VotingClassifier
+    from sklearn.ensemble import StackingClassifier, VotingClassifier
     from sklearn.kernel_ridge import KernelRidge
 
     X, y = load_iris(return_X_y=True)
@@ -341,8 +351,9 @@ def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, mo
             estimator = make_pipeline(prefix, estimator)
         elif kind == "target_regressor":
             estimator = TransformedTargetRegressor(regressor=KernelRidge(kernel="precomputed"))
-        elif kind == "voting":
-            estimator = VotingClassifier([("raw", DummyClassifier()), ("kernel", estimator)])
+        elif kind in ("voting", "stacking"):
+            ensemble = VotingClassifier if kind == "voting" else StackingClassifier
+            estimator = ensemble([("raw", DummyClassifier()), ("kernel", estimator)])
 
     cv_calls = []
     original = genetic_search.cross_validate
@@ -1144,8 +1155,14 @@ def test_unconfigured_voting_selector_can_be_inspected_before_fit(members):
 
 @pytest.mark.parametrize("family", ["classifier", "regressor"])
 @pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
-def test_voting_models_share_original_selected_columns(family, raw):
-    from sklearn.ensemble import VotingClassifier, VotingRegressor
+@pytest.mark.parametrize("ensemble", ["voting", "stacking"])
+def test_ensemble_models_share_original_selected_columns(family, raw, ensemble):
+    from sklearn.ensemble import (
+        StackingClassifier,
+        StackingRegressor,
+        VotingClassifier,
+        VotingRegressor,
+    )
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression, Ridge
 
@@ -1166,10 +1183,17 @@ def test_voting_models_share_original_selected_columns(family, raw):
         ("b", make_pipeline(second, model)),
         ("skip", "drop"),
     ]
-    if family == "classifier":
-        estimator = VotingClassifier(learners, voting="soft")
+    if ensemble == "stacking":
+        stack = StackingClassifier if family == "classifier" else StackingRegressor
+        passthrough = raw == "sparse_missing"
+        final = make_pipeline(SimpleImputer(), model) if passthrough else None
+        estimator = stack(learners, cv=2, passthrough=passthrough, final_estimator=final)
     else:
-        estimator = VotingRegressor(learners)
+        estimator = (
+            VotingClassifier(learners, voting="soft")
+            if family == "classifier"
+            else VotingRegressor(learners)
+        )
     selector = GAFeatureSelectionCV(
         estimator,
         cv=2,
@@ -1188,6 +1212,89 @@ def test_voting_models_share_original_selected_columns(family, raw):
     mask = selector.get_support()
     reference = clone(estimator).fit(X[:-8, mask], y[:-8])
     np.testing.assert_allclose(selector.predict(X[-8:]), reference.predict(X[-8:, mask]))
+
+
+@pytest.mark.parametrize("passthrough", [False, True])
+def test_stacking_final_encoder_sees_categories_only_with_passthrough(passthrough):
+    from sklearn.ensemble import StackingClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    y = np.tile([0, 1], 36)
+    X = np.where(np.column_stack((y, 1 - y)), "01", "1").astype(object)
+    model = StackingClassifier(
+        [("numeric", make_pipeline(StandardScaler(), LogisticRegression()))],
+        final_estimator=make_pipeline(OneHotEncoder(handle_unknown="ignore"), LogisticRegression()),
+        cv=2,
+        passthrough=passthrough,
+    )
+    selector = GAFeatureSelectionCV(
+        model,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=1,
+        n_jobs=1,
+        random_state=17,
+        error_score="raise",
+        verbose=False,
+    ).fit(X[:-8], y[:-8])
+    mask = selector.get_support()
+    expected = clone(model).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(selector.predict_proba(X[-8:]), expected.predict_proba(X[-8:, mask]))
+    if passthrough:
+        np.testing.assert_array_equal(selector.transform(X[-8:]), X[-8:, mask])
+
+
+def test_invalid_stacking_passthrough_reports_parameter_error():
+    from sklearn.ensemble import StackingClassifier
+
+    stack = StackingClassifier([("base", DummyClassifier())], passthrough=np.array([True, False]))
+    selector = GAFeatureSelectionCV(
+        stack,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    )
+    with pytest.raises(ValueError, match="passthrough"):
+        selector.fit(*load_iris(return_X_y=True))
+
+
+@pytest.mark.parametrize("train_list", [False, True])
+def test_stacking_passthrough_keeps_prediction_categories_with_text_lists(train_list):
+    from sklearn.ensemble import StackingClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    labels = np.tile([0, 1], 36)
+    features = np.where(np.column_stack((labels, labels)), "01", "1")
+    # Stacking concatenates numeric probabilities and Unicode input as text.
+    encoder = OneHotEncoder(categories=[["0.5"], ["01", "1"]])
+    estimator = StackingClassifier(
+        [("prior", DummyClassifier())],
+        final_estimator=make_pipeline(encoder, LogisticRegression()),
+        passthrough=True,
+        cv=2,
+    )
+    train = features[:-8].tolist() if train_list else features[:-8]
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        max_features=1,
+        population_size=4,
+        generations=0,
+        verbose=False,
+        n_jobs=1,
+        random_state=17,
+        error_score="raise",
+    ).fit(train, labels[:-8])
+    mask = selector.get_support()
+    native = clone(estimator).fit(features[:-8, mask], labels[:-8])
+    for held_out in (features[-8:], features[-8:].tolist()):
+        np.testing.assert_allclose(
+            selector.predict_proba(held_out), native.predict_proba(features[-8:, mask])
+        )
 
 
 @pytest.mark.parametrize("layout", ["union", "pipeline"])
