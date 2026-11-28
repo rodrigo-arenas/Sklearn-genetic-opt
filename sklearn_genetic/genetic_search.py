@@ -1443,7 +1443,16 @@ class _FinalSelectionMixin:
             request.fit.add_request(param="groups", alias=requested)
         return request
 
-    @available_if(_search_estimator_has("fit_predict"))
+    @property
+    def _training_estimator(self):
+        if getattr(self, "_training_template_changed", False):
+            return self.estimator
+        return getattr(self, "best_estimator_", self.estimator)
+
+    def _supports_training(self, method):
+        return self.refit and callable(getattr(self._training_estimator, method, None))
+
+    @available_if(lambda self: self._supports_training("fit_predict"))
     @_with_sklearn_fit_callbacks
     def fit_predict(self, X, y=None, callbacks=None, groups=None, **params):
         """Search and return the winning estimator's predictions on its training data."""
@@ -1514,9 +1523,7 @@ class _FinalSelectionMixin:
             for method in methods:
                 mapping.add(caller=method, callee="fit")
             router = get_routing_for_object(router).add(candidate_cv=router, method_mapping=mapping)
-            self._add_training_winner(
-                router, getattr(self, "best_estimator_", self.estimator), methods
-            )
+            self._add_training_winner(router, self._training_estimator, methods)
         return router
 
     def _fit_metadata_router(self, estimator, scorer):
@@ -2893,7 +2900,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         """
         return self._fit_search(X, y, callbacks, groups, fit_params)
 
-    @available_if(_search_estimator_has("transform"))
+    @available_if(lambda self: self._supports_training("transform"))
     @_with_sklearn_fit_callbacks
     def fit_transform(self, X, y=None, callbacks=None, groups=None, **params):
         """Search and return the refitted transformer's training representation."""

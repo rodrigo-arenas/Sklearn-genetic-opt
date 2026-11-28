@@ -2788,6 +2788,47 @@ def test_pipeline_fit_predict_searches_then_labels_training_rows_once(routing, s
         assert not hasattr(pipeline, "fit_predict")
 
 
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("replace_step", [False, True])
+def test_replacing_the_learner_updates_pipeline_training_methods(search_type, replace_step):
+    from sklearn.cluster import KMeans
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+
+    X, y = load_digits(return_X_y=True)
+    X, y = X[:48, :12], y[:48] % 2
+    classifier = LogisticRegression(max_iter=500, random_state=17)
+    clusterer = KMeans(n_clusters=3, n_init=1, random_state=17)
+    initial, replacement = (clusterer, classifier) if replace_step else (classifier, clusterer)
+    template = Pipeline([("model", initial)])
+    options = {"param_grid": {"verbose": Categorical([False])}} if search_type is GASearchCV else {}
+    search = _small_search(search_type, template, scoring=lambda est, X, y: len(X), cv=2, **options)
+    pipeline = make_pipeline(search).fit(X, y)
+    previous_predictions = pipeline.predict(X)
+    if replace_step:
+        search.set_params(estimator__model=replacement)
+    else:
+        # sklearn applies the valid top-level parameter before rejecting the next key.
+        with pytest.raises(ValueError, match="invalid_parameter"):
+            search.set_params(estimator=Pipeline([("model", replacement)]), invalid_parameter=True)
+
+    np.testing.assert_array_equal(pipeline.predict(X), previous_predictions)
+    assert hasattr(pipeline, "fit_predict") == (replacement is clusterer)
+    assert hasattr(search, "fit_transform") == (
+        replacement is clusterer or search_type is GAFeatureSelectionCV
+    )
+    if replacement is clusterer:
+        labels = pipeline.fit_predict(X, y)
+        selected = search.transform(X) if search_type is GAFeatureSelectionCV else X
+        np.testing.assert_array_equal(labels, clone(clusterer).fit_predict(selected))
+    else:
+        pipeline.fit(X, y)
+        selected = search.transform(X) if search_type is GAFeatureSelectionCV else X
+        np.testing.assert_array_equal(
+            pipeline.predict(X), clone(classifier).fit(selected, y).predict(selected)
+        )
+
+
 def test_training_pipeline_uses_cross_fitted_target_encodings_once():
     from sklearn.preprocessing import FunctionTransformer, TargetEncoder
 
@@ -3023,7 +3064,16 @@ def test_training_only_groups_are_validated_against_the_winner(
         )
         if fitted:
             search.fit(X)
-            assert search.get_metadata_routing().consumes(method, ["groups"]) == {"groups"}
+            search.set_params(estimator=search.estimator)
+            search.set_params(estimator__standardscaler=template)
+            aliases = ["groups", "new_batch"]
+            assert search.get_metadata_routing().consumes(method, aliases) == {"groups"}
+            search.set_params(
+                estimator__standardscaler=getattr(GroupColumn(), request)(batch="new_batch")
+            )
+            assert search.get_metadata_routing().consumes(method, aliases) == {"new_batch"}
+            search.fit(X)
+            assert search.get_metadata_routing().consumes(method, aliases) == {"groups"}
         pipeline = make_pipeline(search)
         train = getattr(pipeline, method)
         if winner_requests_groups:

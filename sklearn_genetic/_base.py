@@ -239,7 +239,24 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             params["final_selection_cv"] = (
                 getattr(config, "final_selection_cv", None) if direct_cv is None else direct_cv
             )
-        result = super().set_params(**params)
+        fitted_template = self.estimator if "best_estimator_" in vars(self) else None
+        nested = [
+            key.removeprefix("estimator__") for key in params if key.startswith("estimator__")
+        ]
+        previous = (
+            fitted_template.get_params(deep=True) if fitted_template is not None and nested else {}
+        )
+        try:
+            result = super().set_params(**params)
+        finally:
+            # sklearn can apply a replacement before rejecting another parameter.
+            # Reassigning the same object preserves the fitted winner's training methods.
+            if fitted_template is not None and self.estimator is not fitted_template:
+                self._training_template_changed = True
+            elif previous:
+                current = fitted_template.get_params(deep=True)
+                if any(previous.get(name) is not current.get(name) for name in nested):
+                    self._training_template_changed = True
         if update_final_cv:
             self._explicit_finalist_cv = direct_cv
         return result
@@ -317,6 +334,7 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             "_preserved_dataframe_",
             "_object_feature_values_",
             "_mask_fit_metadata",
+            "_training_template_changed",
             "history",
             "cv_results_",
             "scorer_",

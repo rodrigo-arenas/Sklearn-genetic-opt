@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Replacing the estimator or one of its pipeline steps with `set_params` updates
+  the available training methods and their metadata requests for the next search.
+
 - Both searches support `fit_predict` in pipelines ending in a transductive
   clusterer such as `DBSCAN`. The refitted winner labels the training rows
   using the selected hyperparameters or feature columns.

@@ -145,6 +145,12 @@ required target is missing. When the estimator accepts an omitted target,
 call `fit(X)`. CV, refit and `score(X)` omit the target.
 See [custom scoring without labels](../examples/unlabeled-outlier-scoring).
 
+After `set_params(estimator=...)` or a change to an `estimator__...` parameter,
+the configured estimator determines whether `fit_predict` and `fit_transform`
+are available on the search and which training metadata they accept. Prediction on
+new rows uses the most recent fitted winner until the next fit. When switching
+from a transformer to a classifier, call `pipeline.fit(X, y)` to train the classifier.
+
 For clustering, call `pipeline.fit_predict(X_train)` when the final step is a
 `GASearchCV` wrapping an estimator such as `KMeans` or `DBSCAN`. Each
 candidate still trains on its training fold and is scored on the validation

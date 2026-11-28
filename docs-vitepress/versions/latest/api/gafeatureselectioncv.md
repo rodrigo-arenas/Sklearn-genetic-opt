@@ -186,6 +186,10 @@ outputs using a scorer that returns one value per fold. With `cv=None` or an
 integer, multi-output regression and multilabel classification use `KFold`.
 See the [multi-output regression example](../examples/multi-output-feature-selection).
 
+Replacing the estimator or one of its pipeline steps with `set_params` updates
+the availability and metadata requests of `fit_predict`. Until the next fit,
+`best_estimator_` and `get_support()` describe the previous fit.
+
 For clustering, use `labels = selector.fit_predict(X_train)` to obtain the
 labels assigned with the winning feature mask. For a clusterer such as
 `DBSCAN`, supply a scorer that evaluates held-out rows. To retrieve the
