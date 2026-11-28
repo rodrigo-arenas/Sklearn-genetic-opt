@@ -15,10 +15,13 @@ import pandas as pd
 from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix, issparse
 from sklearn import get_config
 from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.model_selection import (
+    FixedThresholdClassifier,
     GroupKFold,
     KFold,
+    TunedThresholdClassifierCV,
     PredefinedSplit,
     StratifiedKFold,
     check_cv,
@@ -255,14 +258,21 @@ def _is_feature_identity(step):
 def _feature_pipeline_step(estimator, *, last=False):
     """Find the raw feature consumer or the estimator that handles the target."""
     if not last:
-        # These meta-estimators transform or split y and pass X to each regressor or classifier.
+        # These meta-estimators pass raw X to their configured regressors or classifiers.
         if type(estimator) is TransformedTargetRegressor and estimator.regressor is not None:
             return _feature_pipeline_step(estimator.regressor)
-        if type(estimator) in (
-            MultiOutputClassifier,
-            MultiOutputRegressor,
-            OneVsRestClassifier,
-            OutputCodeClassifier,
+        if (
+            type(estimator)
+            in (
+                CalibratedClassifierCV,
+                FixedThresholdClassifier,
+                MultiOutputClassifier,
+                MultiOutputRegressor,
+                OneVsRestClassifier,
+                OutputCodeClassifier,
+                TunedThresholdClassifierCV,
+            )
+            and estimator.estimator is not None
         ):
             return _feature_pipeline_step(estimator.estimator)
     if type(estimator) is not Pipeline:

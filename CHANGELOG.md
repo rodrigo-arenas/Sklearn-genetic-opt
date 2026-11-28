@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection supports pipelines inside calibrated and threshold-based
+  classifiers. Encoders can receive raw categories and imputers can handle
+  sparse matrices with missing values during selection and prediction.
+
 - Feature selection passes categorical columns and missing values to preprocessing
   inside scikit-learn's target-transforming, multi-output, one-vs-rest and
   output-code estimators. `TransformedTargetRegressor` also keeps the original

@@ -564,12 +564,25 @@ def test_feature_selection_preserves_multioutput_targets(kind):
 
 
 @pytest.mark.parametrize(
-    "wrapper", ["target", "multi_reg", "multi_clf", "one_vs_rest", "output_code"]
+    "wrapper",
+    [
+        "target",
+        "multi_reg",
+        "multi_clf",
+        "one_vs_rest",
+        "output_code",
+        "calibrated",
+        "fixed",
+        "tuned",
+    ],
 )
 @pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
-def test_target_meta_estimators_receive_raw_features(wrapper, raw):
+def test_meta_estimators_receive_raw_features(wrapper, raw):
+    from sklearn.calibration import CalibratedClassifierCV
     from sklearn.compose import TransformedTargetRegressor
     from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import FixedThresholdClassifier, TunedThresholdClassifierCV
     from sklearn.multiclass import OneVsRestClassifier, OutputCodeClassifier
     from sklearn.multioutput import MultiOutputClassifier
 
@@ -586,7 +599,7 @@ def test_target_meta_estimators_receive_raw_features(wrapper, raw):
         func=np.log1p,
         inverse_func=np.expm1,
     )
-    classifier = make_pipeline(prep, DecisionTreeClassifier(max_depth=3, random_state=11))
+    classifier = make_pipeline(prep, LogisticRegression())
     y = labels
     if wrapper == "target":
         estimator = regressor
@@ -598,8 +611,16 @@ def test_target_meta_estimators_receive_raw_features(wrapper, raw):
         estimator = MultiOutputClassifier(classifier)
     elif wrapper == "one_vs_rest":
         estimator = OneVsRestClassifier(classifier)
-    else:
+    elif wrapper == "output_code":
         estimator = OutputCodeClassifier(classifier, random_state=11)
+    elif wrapper == "calibrated":
+        estimator = CalibratedClassifierCV(classifier, cv=2)
+    else:
+        y = labels == 1
+        if wrapper == "fixed":
+            estimator = FixedThresholdClassifier(classifier, threshold=0.3)
+        else:
+            estimator = TunedThresholdClassifierCV(classifier, thresholds=7, cv=2)
     train, test = train_test_split(np.arange(len(y)), stratify=labels, random_state=11)
     selector = GAFeatureSelectionCV(
         estimator,
@@ -621,6 +642,10 @@ def test_target_meta_estimators_receive_raw_features(wrapper, raw):
     mask = selector.get_support()
     native = clone(estimator).fit(X[train][:, mask], y[train])
     np.testing.assert_allclose(selector.predict(X[test]), native.predict(X[test][:, mask]))
+    if wrapper in ("calibrated", "fixed", "tuned"):
+        np.testing.assert_allclose(
+            selector.predict_proba(X[test]), native.predict_proba(X[test][:, mask])
+        )
 
 
 @pytest.mark.parametrize("columns", [1, 2])

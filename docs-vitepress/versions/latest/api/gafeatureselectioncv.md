@@ -201,6 +201,12 @@ For example, `MultiOutputRegressor(make_pipeline(SimpleImputer(), Ridge()))`
 fits its imputers on the selected training columns. A base pipeline starting
 with `OneHotEncoder` can receive string categories directly.
 
+`CalibratedClassifierCV`, `FixedThresholdClassifier` and
+`TunedThresholdClassifierCV` can also wrap the preprocessing pipeline.
+For example, `CalibratedClassifierCV(make_pipeline(OneHotEncoder(handle_unknown="ignore"), LogisticRegression()), cv=3)`
+fits the encoder inside calibration folds. After refitting, call
+`selector.predict_proba(X_test)` with the original columns.
+
 Feature selection requires the original input columns. If the estimator
 declares a precomputed kernel or distance input, `fit` raises a
 `ValueError` before evaluating masks. See
