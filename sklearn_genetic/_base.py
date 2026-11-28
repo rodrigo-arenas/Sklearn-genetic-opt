@@ -3,7 +3,7 @@ import pickle
 from contextlib import contextmanager, nullcontext
 from copy import copy
 from dataclasses import fields
-from functools import wraps
+from functools import cached_property, wraps
 from numbers import Integral
 from time import perf_counter
 
@@ -22,7 +22,7 @@ except ModuleNotFoundError as exc:  # scikit-learn < 1.9
     with_callbacks = None
 
 from .config import EvolutionConfig, OptimizationConfig, RuntimeConfig
-from .schedules.validations import check_adapter
+from .schedules.validations import check_adapter, validate_adapter
 
 logger = logging.getLogger(__name__)
 _GROUPED_PARAMETERS = {
@@ -285,8 +285,32 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
         result = super(GeneticEstimatorMixin, source).__sklearn_clone__()
         result.set_params(**clone(groups, safe=False))
         if "evolution_config" in groups:
-            result._configure_adapters()
+            result._prepare_evolution()
         return result
+
+    def _prepare_evolution(self):
+        validate_adapter(self.crossover_probability)
+        validate_adapter(self.mutation_probability)
+        initial = vars(self).setdefault("_initial_evolution", {})
+        initial.update(
+            crossover_adapter=self.crossover_probability, mutation_adapter=self.mutation_probability
+        )
+
+    @cached_property
+    def crossover_adapter(self):
+        return check_adapter(self._initial_evolution["crossover_adapter"])
+
+    @cached_property
+    def mutation_adapter(self):
+        return check_adapter(self._initial_evolution["mutation_adapter"])
+
+    @cached_property
+    def fitness_cache(self):
+        return {}
+
+    @cached_property
+    def criteria_sign(self):
+        return self._initial_evolution["criteria_sign"]
 
     def _configure_adapters(self):
         self.crossover_adapter = check_adapter(self.crossover_probability)
@@ -299,6 +323,17 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             for key, value in self.__dict__.items()
             if key not in self._volatile_pickle_attrs
         }
+        initial = state.pop("_initial_evolution", None)
+        if initial is not None:
+            # Preserve the on-disk representation without changing the live estimator.
+            for name, value in initial.items():
+                if name not in state:
+                    state[name] = (
+                        check_adapter(value)
+                        if name in ("crossover_adapter", "mutation_adapter")
+                        else value
+                    )
+            state.setdefault("fitness_cache", {})
         # Nested searches also contribute to joblib hashes in older checkpoints.
         if state.get("ensemble_sample_weight") is False:
             del state["ensemble_sample_weight"]
@@ -309,6 +344,7 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
         state = dict(state)
         self._clear_fit_details()
         for key in self._volatile_pickle_attrs | {
+            "_initial_evolution",
             "X_",
             "y_",
             "groups_",

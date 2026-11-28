@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both search estimators now pass the scikit-learn constructor attribute check.
+  Unfitted clones defer their fitness cache and constant schedules until use.
+
 - Feature selection preserves category values for `AdaBoostRegressor` with
   a categorical encoder in its base pipeline, including a base regressor chosen
   by a nested grid search.

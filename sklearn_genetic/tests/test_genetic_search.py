@@ -76,6 +76,15 @@ def _small_search(search_type, estimator, **options):
     )
 
 
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_unfitted_searches_follow_sklearn_constructor_attribute_contract(search_type):
+    from sklearn.utils.estimator_checks import check_no_attributes_set_in_init
+
+    params = {"param_grid": {"max_depth": Integer(1, 3)}} if search_type is GASearchCV else {}
+    search = _small_search(search_type, DecisionTreeClassifier(random_state=17), **params)
+    check_no_attributes_set_in_init(search_type.__name__, search)
+
+
 class _FitEvents:
     def __init__(self):
         self.events = []

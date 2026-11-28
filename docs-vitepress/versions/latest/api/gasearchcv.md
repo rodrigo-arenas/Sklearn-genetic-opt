@@ -13,6 +13,10 @@ Genetic algorithm hyperparameter search for scikit-learn estimators.
 
 `GASearchCV` implements the scikit-learn estimator interface and follows the same patterns as `GridSearchCV` and `RandomizedSearchCV`. After a successful search, inspect `best_params_` and `cv_results_`. With refitting enabled, use `score` and the prediction methods supported by the wrapped estimator.
 
+An unfitted clone can be used as a fresh pipeline step. The search creates its
+fitness cache and constant probability schedules when fitting or when you
+first access the corresponding runtime attributes.
+
 ## Common constructor arguments
 
 ```python

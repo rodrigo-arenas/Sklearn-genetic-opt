@@ -13,6 +13,10 @@ Genetic algorithm wrapper-based feature selection with cross-validation.
 
 `GAFeatureSelectionCV` selects a subset of columns from the input data using the cross-validation score of the given estimator. The default objective is maximization; set `criteria="min"` for a loss you supply as a positive value. After fitting, it exposes `support_` (a boolean mask of selected features) and behaves as a fitted scikit-learn estimator for prediction.
 
+An unfitted clone can be used as a fresh pipeline step. The search creates its
+fitness cache and constant probability schedules when fitting or when you
+first access the corresponding runtime attributes.
+
 ## Common constructor arguments
 
 ```python

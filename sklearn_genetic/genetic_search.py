@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from contextlib import ExitStack, contextmanager
 from copy import copy, deepcopy
-from functools import wraps
+from functools import cached_property, wraps
 import inspect
 from itertools import chain
 from math import isnan
@@ -2771,6 +2771,10 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         parallel/serial batch counts.
     """
 
+    @cached_property
+    def space(self):
+        return self._initial_evolution["space"]
+
     def __init__(
         self,
         estimator,
@@ -2934,7 +2938,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self.generations = generations
         self.crossover_probability = crossover_probability
         self.mutation_probability = mutation_probability
-        self._configure_adapters()
+        self._prepare_evolution()
         self.tournament_size = tournament_size
         self.elitism = elitism
         self.verbose = verbose
@@ -2952,7 +2956,6 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self.return_train_score = return_train_score
         self.log_config = log_config
         self.use_cache = use_cache
-        self.fitness_cache = {}
         self.warm_start_configs = legacy_warm_start_configs
         self._warm_start_configs = warm_start_configs
         self.parallel_backend = parallel_backend
@@ -2986,10 +2989,10 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
         _check_estimator_instance(self.estimator)
 
-        self.criteria_sign = _get_criteria_sign(self.criteria)
+        self._initial_evolution["criteria_sign"] = _get_criteria_sign(self.criteria)
 
         # Saves the param_grid and computes some extra properties in the same object
-        self.space = Space(param_grid)
+        self._initial_evolution["space"] = Space(param_grid)
 
         super(GASearchCV, self).__init__(
             estimator=estimator,
@@ -3323,6 +3326,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
         _restore_search_rngs(runtime.get("rng_state"))
         self.criteria_sign = _get_criteria_sign(self.criteria)
+        vars(self).pop("_initial_evolution", None)
         with self._fit_callback_task("search"):
             log, n_gen = self._run_optimizer(optimizer, runtime, checkpoint, context)
 
@@ -4090,7 +4094,7 @@ class GAFeatureSelectionCV(
         self.generations = generations
         self.crossover_probability = crossover_probability
         self.mutation_probability = mutation_probability
-        self._configure_adapters()
+        self._prepare_evolution()
         self.tournament_size = tournament_size
         self.elitism = elitism
         self.max_features = max_features
@@ -4109,7 +4113,6 @@ class GAFeatureSelectionCV(
         self.return_train_score = return_train_score
         self.log_config = log_config
         self.use_cache = use_cache
-        self.fitness_cache = {}
         self.parallel_backend = parallel_backend
         self.population_initializer = population_initializer
         self.random_state = random_state
@@ -4141,7 +4144,7 @@ class GAFeatureSelectionCV(
 
         _check_estimator_instance(self.estimator)
 
-        self.criteria_sign = _get_criteria_sign(self.criteria)
+        self._initial_evolution["criteria_sign"] = _get_criteria_sign(self.criteria)
 
     def _register(self):
         from ._deap_backend import register_features
@@ -4633,6 +4636,7 @@ class GAFeatureSelectionCV(
 
         _restore_search_rngs(runtime.get("rng_state"))
         self.criteria_sign = _get_criteria_sign(self.criteria)
+        vars(self).pop("_initial_evolution", None)
         with self._fit_callback_task("search"):
             log, n_gen = self._run_optimizer(optimizer, runtime, checkpoint, context)
 
