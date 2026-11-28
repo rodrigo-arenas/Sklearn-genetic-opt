@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both searches accept sparse multilabel indicator targets for compatible
+  classifiers such as `OneVsRestClassifier`. Training and scoring folds retain sparse labels.
+
 - With multiple metrics, `GASearchCV.score` accepts the metadata aliases of the
   selected objective. Other metrics can request separate weights for cross-validation.
 

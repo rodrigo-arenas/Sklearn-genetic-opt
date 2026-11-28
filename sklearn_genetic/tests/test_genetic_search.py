@@ -77,6 +77,62 @@ def _small_search(search_type, estimator, **options):
 
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("sparse_format", ["csr", "csc", "coo"])
+def test_sparse_multilabel_targets_in_search_and_refit(search_type, sparse_format):
+    from scipy.sparse import csr_matrix, issparse
+    from sklearn.datasets import make_multilabel_classification
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import GridSearchCV
+    from sklearn.multiclass import OneVsRestClassifier
+
+    class SparseLabelClassifier(OneVsRestClassifier):
+        def fit(self, X, y):
+            assert issparse(y)
+            assert y.format == "csr"
+            return super().fit(X, y)
+
+    def sparse_accuracy(estimator, X, y):
+        assert issparse(y)
+        return accuracy_score(y, estimator.predict(X))
+
+    X, y = make_multilabel_classification(n_samples=72, n_features=5, n_classes=3, random_state=14)
+    y_train = csr_matrix(y[:-12]).asformat(sparse_format)
+    y_test = csr_matrix(y[-12:])
+    classifier = SparseLabelClassifier(LogisticRegression(solver="liblinear", random_state=17))
+    options = (
+        {"param_grid": {"estimator__C": Categorical([1.0])}} if search_type is GASearchCV else {}
+    )
+    search = _small_search(
+        search_type,
+        classifier,
+        cv=2,
+        scoring=sparse_accuracy,
+        return_train_score=True,
+        final_selection=True,
+        final_selection_cv=3,
+        final_selection_top_k=1,
+        **options,
+    ).fit(X[:-12], y_train)
+    inputs = X if search_type is GASearchCV else search.transform(X)
+    reference = GridSearchCV(
+        classifier, {}, cv=2, scoring=sparse_accuracy, return_train_score=True, error_score="raise"
+    ).fit(inputs[:-12], y_train)
+    for subset in ("train", "test"):
+        for fold in range(2):
+            key = f"split{fold}_{subset}_score"
+            assert search.cv_results_[key][search.best_index_] == reference.cv_results_[key][0]
+    np.testing.assert_array_equal(
+        search.predict(X[-12:]).toarray(), reference.predict(inputs[-12:]).toarray()
+    )
+    assert search.score(X[-12:], y_test) == reference.score(inputs[-12:], y_test)
+    reference.set_params(cv=3).fit(inputs[:-12], y_train)
+    np.testing.assert_allclose(
+        search.final_selection_results_["candidates"][0]["cv_scores"],
+        [reference.cv_results_[f"split{fold}_test_score"][0] for fold in range(3)],
+    )
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 @pytest.mark.parametrize("multimetric", [False, True])
 def test_cv_results_dataframe(search_type, multimetric):
     from copy import deepcopy

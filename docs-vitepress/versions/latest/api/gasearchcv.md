@@ -167,6 +167,11 @@ scikit-learn 1.5.0. That version of `ColumnTransformer` rejects Polars 2.2.0
 frames even for native transformers. Polars 2.2.0 works with scikit-learn 1.9.1.
 Resume a search checkpoint with the same explicit output setting used when it was saved.
 
+For multilabel classification with `OneVsRestClassifier`, you can pass a SciPy
+sparse indicator matrix as `y`. As in `GridSearchCV`, the search uses CSR rows
+for splitters, fold fitting, scoring and refitting. Use a metric that supports multilabel targets,
+such as `scoring="accuracy"` for exact label-set accuracy.
+
 For an estimator that declares a precomputed kernel or distance input,
 pass the square matrix over training samples to `fit`. For predictions, pass the
 matrix whose rows are new samples and whose columns are the training samples

@@ -163,6 +163,11 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `score_samples(X)` | Return per-sample scores when the refitted estimator exposes that method |
 | `score(X, y=None, *, sample_weight=None)` | Score the selected features with the configured scorer, the default anomaly scorer, or the search objective for multi-metric scoring. Requires refitting. |
 
+For multilabel classification, a SciPy sparse indicator matrix can supply
+`y` to a compatible estimator such as `OneVsRestClassifier`. Feature selection
+changes columns of `X`. All label columns remain available in CSR format during
+fold fitting, scoring and refit.
+
 Pass `y` if the estimator or a step in a scikit-learn `Pipeline` requires a
 target. The selector raises a `ValueError` before evaluating masks when a
 required target is missing. When the estimator accepts an omitted target,

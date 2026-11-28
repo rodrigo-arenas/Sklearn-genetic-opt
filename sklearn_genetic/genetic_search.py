@@ -197,6 +197,17 @@ def _feature_target_estimator(estimator):
     return estimator
 
 
+class _SparseTargetRows:
+    """An indexable target for cross_validate that yields sparse rows for each fold."""
+
+    def __init__(self, y):
+        self.rows = y
+        self.shape = y.shape
+
+    def __getitem__(self, index):
+        return self.rows[index]
+
+
 def _feature_target_format(estimator):
     estimator = _feature_target_estimator(estimator)
     if validate_data is None:
@@ -954,11 +965,14 @@ class _FinalSelectionMixin:
 
     def _cross_validate_candidate(self, estimator, X, splits, *, n_jobs, return_train_score):
         scorer, params = self._candidate_scoring_and_metadata(estimator)
+        # cross_validate accepts an array-like y but excludes SciPy sparse objects
+        # at its public boundary. Splitters and the final refit receive the sparse target.
+        y = _SparseTargetRows(self.y_) if issparse(self.y_) else self.y_
         try:
             cv_results = cross_validate(
                 estimator,
                 X,
-                self.y_,
+                y,
                 cv=splits,
                 scoring=scorer,
                 n_jobs=n_jobs,
@@ -1120,6 +1134,9 @@ class _FinalSelectionMixin:
         return (y,)
 
     def _set_search_splits(self, checkpoint, optimizer, runtime):
+        if issparse(self.y_):
+            # Match GridSearchCV's row-indexable target for splits, fits and scorers.
+            self.y_ = self.y_.tocsr()
         outlier = _is_outlier_detector(self.estimator)
         self._copy_cv_indices = checkpoint is None or runtime.get("copy_cv_indices", False)
         self._save_outlier_cv_splits = (
