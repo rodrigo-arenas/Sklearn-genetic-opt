@@ -2235,12 +2235,90 @@ def test_search_can_optimize_a_transformer_inside_a_regression_pipeline(with_sco
     search.set_params(refit=False).fit(X[:72], y[:72])
     assert not hasattr(search, "transform")
     assert not hasattr(search, "inverse_transform")
+    assert not hasattr(search, "get_feature_names_out")
+
+
+@pytest.mark.parametrize("as_frame", [False, True])
+def test_column_transformer_names_match_the_searched_encoding(as_frame):
+    from scipy.sparse import issparse
+    from sklearn.compose import ColumnTransformer
+    from sklearn.preprocessing import OneHotEncoder
+
+    names = ["colour", "amount"]
+    frame = pd.DataFrame({"colour": ["red", "blue", "green"] * 8, "amount": np.arange(24)})
+    X = frame if as_frame else frame.to_numpy()
+    encode = GASearchCV(
+        OneHotEncoder(drop="first", handle_unknown="ignore"),
+        param_grid={"drop": Categorical([None, "first"])},
+        warm_start_configs=[{"drop": None}, {"drop": "first"}],
+        scoring=lambda estimator, X: estimator.transform(X).shape[1],
+        cv=2,
+        population_size=2,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    branch = ["colour"] if as_frame else [0]
+    columns = ColumnTransformer(
+        [("encoded", encode, branch)], remainder="passthrough", sparse_threshold=1
+    )
+    transformed = columns.fit_transform(X)
+    expected = [
+        "encoded__colour_blue",
+        "encoded__colour_green",
+        "encoded__colour_red",
+        "remainder__amount",
+    ]
+    assert issparse(transformed)
+    assert transformed.shape == (len(frame), len(expected))
+    np.testing.assert_array_equal(columns.get_feature_names_out(names), expected)
+    fitted = columns.named_transformers_["encoded"]
+    if as_frame:
+        np.testing.assert_array_equal(
+            fitted.get_feature_names_out(), ["colour_blue", "colour_green", "colour_red"]
+        )
+        with pytest.raises(ValueError, match="input_features"):
+            fitted.get_feature_names_out(["other"])
+
+
+@pytest.mark.parametrize("named_template", [False, True])
+def test_search_feature_name_availability_follows_the_winner(named_template):
+    from sklearn.exceptions import NotFittedError
+    from sklearn.preprocessing import FunctionTransformer
+
+    search = GASearchCV(
+        FunctionTransformer(feature_names_out="one-to-one" if named_template else None),
+        param_grid={"feature_names_out": Categorical([None if named_template else "one-to-one"])},
+        scoring=lambda estimator, X: 1.0,
+        cv=2,
+        population_size=2,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+    )
+    assert hasattr(search, "get_feature_names_out") == named_template
+    if named_template:
+        with pytest.raises(NotFittedError):
+            search.get_feature_names_out()
+    search.fit(X_train[:16, :2])
+    assert hasattr(search, "get_feature_names_out") != named_template
 
 
 def test_search_requires_scorer_for_transformer_without_score():
     search = GASearchCV(StandardScaler(), param_grid={"with_mean": Categorical([False, True])})
     with pytest.raises(TypeError, match="score.*method"):
         search.fit(X_train[:16])
+
+
+def test_search_hides_noncallable_output_naming_method():
+    class UnnamedScaler(StandardScaler):
+        get_feature_names_out = None
+
+    search = GASearchCV(UnnamedScaler(), param_grid={"with_mean": Categorical([False, True])})
+    assert not hasattr(search, "get_feature_names_out")
 
 
 def test_wrong_get_item():

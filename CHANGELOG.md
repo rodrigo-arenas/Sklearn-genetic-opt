@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `ColumnTransformer.get_feature_names_out()` can report the columns produced
+  by a `GASearchCV` branch when its refitted transformer provides output names.
+
 - `GASearchCV` supports cloneable transformers and clusterers. A refitted
   transformer can serve as a preprocessing step in a scikit-learn pipeline.
   Supply a scoring callable for transformers without a default score.

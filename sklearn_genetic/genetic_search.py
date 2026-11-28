@@ -2368,6 +2368,16 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         """Names of the input features recorded by the refitted estimator."""
         return self.best_estimator_.feature_names_in_
 
+    def _can_get_feature_names_out(self):
+        estimator = getattr(self, "best_estimator_", self.estimator)
+        return self.refit and callable(getattr(estimator, "get_feature_names_out", None))
+
+    @available_if(_can_get_feature_names_out)
+    def get_feature_names_out(self, input_features=None):
+        """Return the refitted estimator's output feature names for the input columns."""
+        check_is_fitted(self, "best_estimator_")
+        return self.best_estimator_.get_feature_names_out(input_features)
+
     def get_metadata_routing(self):
         """Expose explicit fit requests alongside scikit-learn's CV routing."""
         # BaseSearchCV already advertises the search splitter's requests.

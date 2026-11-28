@@ -118,6 +118,7 @@ See [plotting score against evaluation cost](./plots#quick-diagnostic-overview) 
 | `cv_results_dataframe(*, preserve_index=False, columns=None, top_k=None)` | Return ranked candidates as a pandas DataFrame |
 | `predict(X)` | Predict using `best_estimator_` |
 | `transform(X)` / `inverse_transform(X)` | Apply the corresponding method of the refitted transformer when it supports that operation |
+| `get_feature_names_out(input_features=None)` | Return output column names from the refitted estimator if it implements this method. `ColumnTransformer` uses these names when combining branches. |
 | `predict_proba(X)` | Predict class probabilities (if estimator supports it) |
 | `score(X, y=None, **params)` | Evaluate the refitted estimator using the configured scorer, or the search objective with multiple scorers. Scorer metadata requires metadata routing. |
 | `get_params()` / `set_params()` | Standard sklearn estimator interface |
