@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection aligns fixed column names inside nested grid, randomized,
+  successive halving and genetic searches, including when a candidate replaces
+  the preprocessing step. Inner searches retain the original candidate parameters.
+
 - Feature selection supports fixed named columns in an input `ColumnTransformer`
   with `preserve_dataframe="align_named_columns"`. Each branch receives the
   names selected by the candidate mask during validation and refit, including

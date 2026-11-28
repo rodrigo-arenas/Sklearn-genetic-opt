@@ -835,6 +835,111 @@ def test_inner_grid_changes_preprocessor_input_requirements(replacement):
     np.testing.assert_array_equal(selector.predict(X[-8:]), expected.predict(X[-8:, mask]))
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "template",
+        "grid",
+        "randomized",
+        "halving_grid",
+        "halving_randomized",
+        "genetic",
+        "nested",
+        "nested_template",
+    ],
+)
+def test_nested_search_aligns_the_configured_column_transformer(kind):
+    from sklearn.compose import make_column_transformer
+    from sklearn.model_selection import RandomizedSearchCV
+    from ..space import Categorical
+
+    frame, target = load_iris(return_X_y=True, as_frame=True)
+    train, test, y_train, _ = train_test_split(frame, target, test_size=0.2, random_state=11)
+    mask = np.array([True, False, True, False])
+
+    def native_score(estimator, X, y, *, expected_type):
+        assert type(estimator) is expected_type
+        return estimator.score(X, y)
+
+    def labeled_search_score(estimator, X, y):
+        if genetic_search.validate_data is None:
+            assert estimator._get_tags()["requires_y"]
+        else:
+            assert genetic_search.get_tags(estimator).target_tags.required
+        return estimator.score(X, y)
+
+    def inner(columns):
+        prep = make_column_transformer((StandardScaler(), list(columns)))
+        pipeline = Pipeline(
+            [("prep", "passthrough"), ("tree", DecisionTreeClassifier(random_state=11))]
+        )
+        options = {"cv": 2, "error_score": "raise", "scoring": "accuracy"}
+        candidates = {"prep": [prep], "tree__max_depth": [1, 3]}
+        if kind in {"template", "nested_template"}:
+            pipeline.set_params(prep=prep)
+            search = GridSearchCV(
+                pipeline,
+                {"tree__max_depth": [1, 3]},
+                **dict(options, scoring=partial(native_score, expected_type=Pipeline)),
+            )
+            if kind == "nested_template":
+                return GridSearchCV(
+                    search,
+                    {"estimator__tree__min_samples_leaf": [1]},
+                    **dict(options, scoring=partial(native_score, expected_type=GridSearchCV)),
+                )
+            return search
+        if kind == "randomized":
+            return RandomizedSearchCV(pipeline, candidates, n_iter=2, random_state=11, **options)
+        if kind.startswith("halving_"):
+            return _halving_search(kind, pipeline, candidates, **options)
+        if kind == "genetic":
+            return GASearchCV(
+                pipeline,
+                param_grid={name: Categorical(values) for name, values in candidates.items()},
+                population_size=4,
+                generations=0,
+                n_jobs=1,
+                random_state=11,
+                verbose=False,
+                **options,
+            )
+        if kind == "nested":
+            search = GridSearchCV(DecisionTreeClassifier(), candidates, **options)
+            return GridSearchCV(search, {"estimator": [pipeline]}, **options)
+        return GridSearchCV(pipeline, candidates, **options)
+
+    selector = GAFeatureSelectionCV(
+        inner(train.columns),
+        scoring=labeled_search_score if kind == "genetic" else None,
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        cv=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    ).fit(train, y_train, callbacks=CVBudgetStopping(1))
+    selected = train.loc[:, mask]
+    reference = inner(selected.columns)
+    expected = cross_val_score(reference, selected, y_train, cv=2)
+    actual = [selector.cv_results_[f"split{fold}_test_score"][0] for fold in range(2)]
+    np.testing.assert_allclose(actual, expected)
+    reference.fit(selected, y_train)
+    np.testing.assert_array_equal(selector.predict(test), reference.predict(test.loc[:, mask]))
+    winner = selector.best_estimator_
+    if kind in {"nested", "nested_template"}:
+        assert type(winner.best_estimator_) is GridSearchCV
+        winner = winner.best_estimator_
+    assert type(winner.estimator) is Pipeline
+    assert type(winner.best_estimator_) is Pipeline
+    if kind not in {"template", "nested_template"}:
+        assert winner.best_params_["prep"].transformers[0][2] == list(train.columns)
+    assert winner.best_estimator_.named_steps["prep"].transformers[0][2] == list(selected.columns)
+
+
 def test_numeric_feature_selector_predicts_from_numeric_text():
     X, y = load_iris(return_X_y=True)
     selector = _fit_small_feature_selector(DecisionTreeRegressor(random_state=11), X[:-8], y[:-8])
@@ -1421,8 +1526,10 @@ def test_column_transformer_imputes_nullable_columns_inside_selector_folds(refit
         )
 
 
-def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branches():
+@pytest.mark.parametrize("layout", ["direct", "grid", "union"])
+def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branches(layout):
     from sklearn.compose import ColumnTransformer
+    from sklearn.pipeline import FeatureUnion
     from sklearn.feature_extraction.text import CountVectorizer
 
     frame = pd.DataFrame({"amount": np.arange(40), "notes": ["red book", "green tea"] * 20})
@@ -1437,8 +1544,23 @@ def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branche
     def count_outputs(estimator, X):
         return estimator.transform(X).shape[1]
 
+    model = columns
+    if layout == "grid":
+        model = GridSearchCV(
+            columns,
+            {"scale__with_std": [False, True]},
+            cv=2,
+            scoring=count_outputs,
+            error_score="raise",
+        )
+    elif layout == "union":
+        union = FeatureUnion([("text_and_scale", "drop")])
+        inner = GridSearchCV(
+            union, {"text_and_scale": [columns]}, cv=2, scoring=count_outputs, error_score="raise"
+        )
+        model = FeatureUnion([("search", inner)])
     search = GAFeatureSelectionCV(
-        columns,
+        model,
         scoring=count_outputs,
         preserve_dataframe="align_named_columns",
         cv=2,
@@ -1455,10 +1577,18 @@ def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branche
     for mask, score in zip(masks, search.cv_results_["mean_test_score"]):
         assert score == (4 if mask[1] else 1)
     fitted = search.best_estimator_
+    if layout == "grid":
+        fitted = fitted.best_estimator_
+    elif layout == "union":
+        inner = fitted.transformer_list[0][1]
+        assert type(inner.estimator) is FeatureUnion
+        assert type(inner.best_estimator_) is FeatureUnion
+        fitted = inner.best_estimator_.transformer_list[0][1]
+    assert type(fitted) is ColumnTransformer
     assert fitted.transformers[0][2] == "notes"
     assert len(fitted.transformers[1][2]) == 0
     np.testing.assert_array_equal(
-        fitted.transform(frame.iloc[32:, search.get_support()]),
+        search.best_estimator_.transform(frame.iloc[32:, search.get_support()]),
         CountVectorizer().fit(frame.notes.iloc[:32]).transform(frame.notes.iloc[32:]).toarray(),
     )
     assert list(columns.transformers[1][2]) == ["amount"]
@@ -2766,16 +2896,19 @@ def validation_pipeline_options():
     return {"transform_input": ["X_val"]} if "transform_input" in Pipeline([]).get_params() else {}
 
 
-@pytest.mark.parametrize("named, nested", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "named, nested", [(False, False), (True, False), (True, True), ("align_named_columns", True)]
+)
 def test_feature_masks_follow_validation_metadata_through_pipeline(
     named, nested, tmp_path, validation_pipeline_options
 ):
     from sklearn import config_context
     from joblib import parallel_config
+    from sklearn.compose import make_column_transformer
     from sklearn.ensemble import HistGradientBoostingClassifier
 
     external = "X_val" in HistGradientBoostingClassifier().get_metadata_routing().fit.requests
-    X, y = load_iris(return_X_y=True, as_frame=named)
+    X, y = load_iris(return_X_y=True, as_frame=bool(named))
     train, validation, target, validation_y = train_test_split(
         X, y, test_size=0.25, random_state=11, stratify=y
     )
@@ -2801,6 +2934,11 @@ def test_feature_masks_follow_validation_metadata_through_pipeline(
                 {"histgradientboostingclassifier__max_leaf_nodes": [3, 5]},
                 cv=2,
                 error_score="raise",
+            )
+        reference_estimator = clone(estimator)
+        if named == "align_named_columns":
+            estimator.estimator.set_params(
+                standardscaler=make_column_transformer((StandardScaler(), list(train.columns)))
             )
         selector = GAFeatureSelectionCV(
             estimator,
@@ -2829,7 +2967,7 @@ def test_feature_masks_follow_validation_metadata_through_pipeline(
 
         def native_scores(mask, cv):
             return cross_val_score(
-                estimator,
+                reference_estimator,
                 columns(train, mask),
                 target,
                 cv=cv,
@@ -2845,7 +2983,7 @@ def test_feature_masks_follow_validation_metadata_through_pipeline(
             np.testing.assert_allclose(candidate["cv_scores"], native_scores(mask, 3))
         mask = selector.get_support()
         reduced = columns(validation, mask)
-        native = clone(estimator).fit(columns(train, mask), target, **validation_params(reduced))
+        native = reference_estimator.fit(columns(train, mask), target, **validation_params(reduced))
         np.testing.assert_allclose(
             selector.predict_proba(validation), native.predict_proba(reduced)
         )
@@ -3089,8 +3227,10 @@ def test_fit_predict_projects_only_declared_training_metadata(validation_pipelin
         )
 
 
+@pytest.mark.parametrize("preserve_dataframe", [False, "align_named_columns"])
 def test_nested_search_keeps_native_pipeline_for_undeclared_validation_input(
     validation_pipeline_options,
+    preserve_dataframe,
 ):
     from sklearn import config_context
 
@@ -3103,7 +3243,7 @@ def test_nested_search_keeps_native_pipeline_for_undeclared_validation_input(
         assert type(estimator) is Pipeline
         return estimator.score(X, y)
 
-    X, y = load_iris(return_X_y=True)
+    X, y = load_iris(return_X_y=True, as_frame=bool(preserve_dataframe))
     with config_context(enable_metadata_routing=True):
         model = make_pipeline(
             FunctionTransformer(), ExternalReference().set_fit_request(reference=True)
@@ -3112,6 +3252,7 @@ def test_nested_search_keeps_native_pipeline_for_undeclared_validation_input(
         search = GridSearchCV(model, grid, cv=2, scoring=native_score, error_score="raise")
         selector = GAFeatureSelectionCV(
             search,
+            preserve_dataframe=preserve_dataframe,
             cv=2,
             population_size=4,
             generations=0,

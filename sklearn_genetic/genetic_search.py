@@ -236,7 +236,7 @@ def _pipeline_layout_requires_target(steps, grid):
 def _requires_target(estimator, grid=None):
     # Standard pipelines pass y to every active step. Check each candidate
     # layout before rejecting an unlabeled fit. Subclasses own their tags.
-    if type(estimator) is Pipeline:
+    if _native_feature_type(estimator) is Pipeline:
         grid = {} if grid is None else grid
         layouts = _feature_choices(grid, "steps", estimator.steps)
         return layouts is not None and all(
@@ -359,7 +359,7 @@ def _feature_pipeline_step(estimator, *, last=False):
         parameter = _raw_estimator_parameter(estimator)
         if parameter is not None and (base := getattr(estimator, parameter)) is not None:
             return _feature_pipeline_step(base)
-    if type(estimator) is not Pipeline or not _has_named_steps(estimator.steps):
+    if _native_feature_type(estimator) is not Pipeline or not _has_named_steps(estimator.steps):
         return estimator
     steps = reversed(estimator.steps) if last else estimator.steps
     identity = None
@@ -869,15 +869,22 @@ def _select_metadata_columns(value, mask):
 class _FeatureMaskOnClone:
 
     _feature_mask = None
+    _column_selection = None
 
     def __sklearn_clone__(self):
         candidate = super().__sklearn_clone__()
         candidate._feature_mask = self._feature_mask
+        candidate._column_selection = self._column_selection
         return candidate
 
 
 class _FeatureMetadataPipeline(_FeatureMaskOnClone, Pipeline):
-    """Project declared feature metadata after routing has resolved each recipient's aliases."""
+    """Apply the candidate's feature selection to raw columns and routed metadata."""
+
+    def _fit(self, *args, **kwargs):
+        if self._column_selection is not None:
+            self.steps = _project_named_columns(self, *self._column_selection).steps
+        return super()._fit(*args, **kwargs)
 
     def _check_method_params(self, method, props, **kwargs):
         routed = super()._check_method_params(method, props, **kwargs)
@@ -894,7 +901,26 @@ class _FeatureMetadataPipeline(_FeatureMaskOnClone, Pipeline):
         return routed
 
 
-def _copy_metadata_estimator(estimator, cls):
+class _FeatureColumnTransformer(_FeatureMaskOnClone, ColumnTransformer):
+    def _validate_column_callables(self, X):
+        self.transformers = _project_named_columns(self, *self._column_selection).transformers
+        return super()._validate_column_callables(X)
+
+
+class _FeatureUnionCandidate(_FeatureMaskOnClone, FeatureUnion):
+    def _parallel_func(self, *args, **kwargs):
+        self.transformer_list = _project_named_columns(
+            self, *self._column_selection
+        ).transformer_list
+        return super()._parallel_func(*args, **kwargs)
+
+
+def _native_feature_type(estimator):
+    cls = type(estimator)
+    return _NATIVE_FEATURE_TYPES.get(cls, cls)
+
+
+def _copy_estimator_as(estimator, cls):
     candidate = cls(**estimator.get_params(deep=False))
     # Preserve per-instance configuration, including metadata requests and callbacks.
     vars(candidate).update(vars(estimator))
@@ -927,17 +953,18 @@ def _masked_search_receiver(search, mask, can_declare=False):
 
 
 def _masked_metadata_estimator(estimator, mask, *, can_reconfigure=False, can_declare=False):
-    if type(estimator) is Pipeline:
+    native = _native_feature_type(estimator)
+    if native is Pipeline:
         if not can_declare and not (
             isinstance(estimator.transform_input, list) and estimator.transform_input
         ):
             return estimator
-        candidate = _copy_metadata_estimator(estimator, _FeatureMetadataPipeline)
+        candidate = _copy_estimator_as(estimator, _FeatureMetadataPipeline)
         candidate._feature_mask = mask
         return candidate
-    if type(estimator) in _FEATURE_SEARCHES:
+    if native in _FEATURE_SEARCHES:
         if can_reconfigure:
-            candidate = _copy_metadata_estimator(estimator, _MASKED_SEARCH_TYPES[type(estimator)])
+            candidate = _copy_estimator_as(estimator, _MASKED_SEARCH_TYPES[native])
             candidate._feature_mask = mask
         else:
             candidate = copy(estimator)
@@ -946,16 +973,24 @@ def _masked_metadata_estimator(estimator, mask, *, can_reconfigure=False, can_de
     return estimator
 
 
-def _restore_metadata_pipeline(estimator):
+def _restore_feature_estimator(estimator):
     """Remove training-only mask adapters before exposing the fitted search."""
-    native_cls = _NATIVE_METADATA_TYPES.get(type(estimator))
+    native_cls = _NATIVE_FEATURE_TYPES.get(type(estimator))
     if native_cls is not None:
-        estimator = _copy_metadata_estimator(estimator, native_cls)
+        estimator = _copy_estimator_as(estimator, native_cls)
         vars(estimator).pop("_feature_mask", None)
-    if type(estimator) in _FEATURE_SEARCHES:
-        estimator.estimator = _restore_metadata_pipeline(estimator.estimator)
+        vars(estimator).pop("_column_selection", None)
+    if type(estimator) in (Pipeline, FeatureUnion):
+        attribute = "steps" if type(estimator) is Pipeline else "transformer_list"
+        steps = getattr(estimator, attribute)
+        if _has_named_steps(steps):
+            restored = [(name, _restore_feature_estimator(step)) for name, step in steps]
+            if any(new is not old for (_, new), (_, old) in zip(restored, steps)):
+                setattr(estimator, attribute, restored)
+    elif type(estimator) in _FEATURE_SEARCHES:
+        estimator.estimator = _restore_feature_estimator(estimator.estimator)
         if hasattr(estimator, "best_estimator_"):
-            winner = _restore_metadata_pipeline(estimator.best_estimator_)
+            winner = _restore_feature_estimator(estimator.best_estimator_)
             estimator.best_estimator_ = winner
             if type(estimator) is GASearchCV:
                 estimator.estimator_ = winner
@@ -1040,29 +1075,94 @@ def _retained_column_names(columns, names, omitted):
     return columns
 
 
+def _raw_column_steps(steps, sequential):
+    if _has_named_steps(steps):
+        for index, (name, step) in enumerate(steps):
+            yield index, name, step
+            if (
+                sequential
+                and step is not None
+                and not (isinstance(step, str) and step == "passthrough")
+            ):
+                break
+
+
+def _replaces_column_layout(estimator, key):
+    name, separator, nested = key.partition("__")
+    native = _native_feature_type(estimator)
+    if native in _FEATURE_SEARCHES:
+        if name == "estimator" and separator:
+            return _replaces_column_layout(estimator.estimator, nested)
+        return name in _SEARCH_RECEIVER_SETTINGS
+    if native is ColumnTransformer:
+        return name == "transformers"
+    if native not in (Pipeline, FeatureUnion):
+        return False
+    sequential = native is Pipeline
+    attribute = "steps" if sequential else "transformer_list"
+    if name == attribute:
+        return True
+    for _, step_name, step in _raw_column_steps(getattr(estimator, attribute), sequential):
+        if name == step_name:
+            return not separator or _replaces_column_layout(step, nested)
+    return False
+
+
+def _can_select_named_columns(estimator):
+    first = _feature_pipeline_step(estimator)
+    native = _native_feature_type(first)
+    return native in (ColumnTransformer, FeatureUnion) or native in _FEATURE_SEARCHES
+
+
+def _named_search_candidate(estimator, names, mask):
+    # SearchCV applies its sampled parameters to a fresh clone. Keep the full
+    # declarations until fit, since those parameters can replace an entire pipeline.
+    native = _native_feature_type(estimator)
+    cls = _COLUMN_CANDIDATE_TYPES.get(native)
+    if cls is None:
+        return estimator
+    candidate = _copy_estimator_as(estimator, cls)
+    candidate._column_selection = (names, mask)
+    if native in _FEATURE_SEARCHES:
+        candidate.estimator = _named_search_candidate(estimator.estimator, names, mask)
+    return candidate
+
+
 def _project_named_columns(estimator, names, mask):
     """Adapt fixed names only where the estimator consumes the original DataFrame."""
-    if type(estimator) in (Pipeline, FeatureUnion):
-        sequential = type(estimator) is Pipeline
+    native = _native_feature_type(estimator)
+    if native in _FEATURE_SEARCHES:
+        changes_layout = any(
+            _replaces_column_layout(estimator.estimator, key)
+            for grid in _search_grids(estimator)
+            if isinstance(grid, dict)
+            for key in grid
+            if isinstance(key, str)
+        )
+        if not changes_layout:
+            receiver = _project_named_columns(estimator.estimator, names, mask)
+        elif _search_feature_support(estimator, _can_select_named_columns):
+            receiver = _named_search_candidate(estimator.estimator, names, mask)
+        else:
+            return estimator
+        if receiver is not estimator.estimator:
+            estimator = copy(estimator)
+            estimator.estimator = receiver
+    elif native in (Pipeline, FeatureUnion):
+        sequential = native is Pipeline
         attribute = "steps" if sequential else "transformer_list"
         steps = getattr(estimator, attribute)
-        if not _has_named_steps(steps):
-            return estimator
         updated = None
-        for index, (name, step) in enumerate(steps):
-            if step is None or (isinstance(step, str) and step == "passthrough"):
-                continue
+        for index, name, step in _raw_column_steps(steps, sequential):
             projected = _project_named_columns(step, names, mask)
             if projected is not step:
                 if updated is None:
                     updated = list(steps)
                 updated[index] = (name, projected)
-            if sequential:
-                break
         if updated is not None:
             estimator = copy(estimator)
             setattr(estimator, attribute, updated)
-    elif type(estimator) is ColumnTransformer and isinstance(estimator.transformers, (list, tuple)):
+    elif native is ColumnTransformer and isinstance(estimator.transformers, (list, tuple)):
         omitted = set(names[~mask]).difference(names[mask])
         branches = []
         changed = False
@@ -3757,6 +3857,8 @@ class _MaskConfiguredSearch(_FeatureMaskOnClone):
     def set_params(self, **params):
         super().set_params(**params)
         # A candidate can replace the estimator, its search space, or a nested declaration.
+        if self._column_selection is not None and params:
+            self.estimator = _named_search_candidate(self.estimator, *self._column_selection)
         if self._feature_mask is not None and params:
             self.estimator = _masked_search_receiver(self, self._feature_mask)
         return self
@@ -3790,8 +3892,13 @@ _MASKED_SEARCH_TYPES = {
     GASearchCV: _FeatureMetadataGeneticSearch,
 }
 _FEATURE_SEARCHES = tuple(_MASKED_SEARCH_TYPES)
-_NATIVE_METADATA_TYPES = {masked: native for native, masked in _MASKED_SEARCH_TYPES.items()}
-_NATIVE_METADATA_TYPES[_FeatureMetadataPipeline] = Pipeline
+_COLUMN_CANDIDATE_TYPES = {
+    **_MASKED_SEARCH_TYPES,
+    Pipeline: _FeatureMetadataPipeline,
+    ColumnTransformer: _FeatureColumnTransformer,
+    FeatureUnion: _FeatureUnionCandidate,
+}
+_NATIVE_FEATURE_TYPES = {adapted: native for native, adapted in _COLUMN_CANDIDATE_TYPES.items()}
 
 
 class GAFeatureSelectionCV(
@@ -4040,7 +4147,8 @@ class GAFeatureSelectionCV(
         fixed column names are required. With 'align_named_columns', an input
         ColumnTransformer keeps the surviving columns from a fixed name, list
         of names or inclusive named slice. Alignment also applies at the start
-        of a Pipeline and in branches of an input FeatureUnion.
+        of a Pipeline, in input FeatureUnion branches and after an inner
+        search configures its candidate preprocessor.
         Use ``set_output`` to control the container returned by ``transform``.
 
     ensemble_sample_weight : bool, default=False
@@ -4940,7 +5048,7 @@ class GAFeatureSelectionCV(
                             method, trainer, columns, targets, winner_params
                         )
                 if trainer is not best_estimator:
-                    best_estimator = _restore_metadata_pipeline(trainer)
+                    best_estimator = _restore_feature_estimator(trainer)
                 self.best_estimator_ = self.estimator_ = best_estimator
 
             if optimizer is None:

@@ -246,8 +246,8 @@ estimator to tune preprocessing on each candidate feature subset. For example,
 `GridSearchCV(pipe, {"prep": [SimpleImputer()], "model__C": [0.1, 1]}, cv=3)`
 replaces a `"passthrough"` step named `prep` and tunes the logistic regression
 step named `model`. Each imputer learns from its inner training fold. For
-named columns, use `preserve_dataframe=True` with column selectors that adapt
-to the feature subset. Inner searches also receive the original number of
+named columns, use `preserve_dataframe=True` with selectors that adapt to each
+feature subset, or `preserve_dataframe="align_named_columns"` with fixed names. Inner searches also receive the original number of
 target columns, including a single column shaped `(n_samples, 1)`. This lets
 a target transformer or multi-output scorer use the same shape in every fold.
 The selector also exposes the target requirements of its estimator to
@@ -380,6 +380,14 @@ input, each parallel branch can use its own named `ColumnTransformer`.
 Later pipeline steps consume the columns produced by the preceding
 transformations. Callable and positional selectors keep their usual
 scikit-learn behavior.
+
+An inner `GridSearchCV`, `RandomizedSearchCV`, successive halving search or
+`GASearchCV` can also tune the preprocessing step. Each inner candidate uses
+its configured pipeline and the outer feature mask. For example, a search
+over `{"prep": [numeric_preprocessor, mixed_preprocessor]}` can use different
+fixed column lists for the two preprocessors. The inner search keeps the
+original parameter values in `best_params_` and fits its winning
+`best_estimator_` on the selected columns.
 
 ```python
 from sklearn.compose import make_column_transformer
