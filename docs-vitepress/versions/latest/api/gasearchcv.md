@@ -70,6 +70,16 @@ the remaining dimensions and draws from the chosen distribution. A discrete draw
 repeat the parent value. With caching enabled, fewer repeated proposals can
 increase the number of distinct models fitted in a generation.
 
+Set `OptimizationConfig(offspring_diversity_retries=2)` to let a mutation
+try up to two other variable parameters if the first draw copies the parent or
+produces a cached configuration. Each attempt samples a different parameter
+from its declared distribution, starting from the same parent. The child
+changes at most one parameter. If all attempts repeat, a previously evaluated
+change can still be returned. Repeated values remain possible in a single-parameter
+search. With caching disabled, the operator can detect a copy of the parent
+but has no score history to consult. DEAP separately checks the resulting
+offspring against parents and siblings before evaluation.
+
 Local refinement (`local_search=True`) uses the same variable dimensions when
 choosing a neighbor of an elite candidate. Each step proposes one neighbor per
 selected elite. Clipping and previously visited configurations can reduce the

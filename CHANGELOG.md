@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Search spaces
 
+- With positive `offspring_diversity_retries`, DEAP hyperparameter mutation
+  can try another parameter when a draw repeats the parent or a cached
+  configuration. Each child still changes at most one parameter.
+
 - Smart initialization skips duplicate retries once it has covered the
   combinations that categorical priors can sample. Explicit warm starts and
   estimator defaults can still introduce zero-weight categories.

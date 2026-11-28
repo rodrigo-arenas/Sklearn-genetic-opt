@@ -2885,7 +2885,8 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
     offspring_diversity_retries : int, default=0
         Number of retries used when replacing duplicate or parent-matching
-        offspring with new random candidates.
+        offspring with new random candidates. DEAP hyperparameter mutation can also
+        retry on other variable dimensions after a parent copy or cache hit.
 
     diversity_threshold : float, default=0.25
         Diversity value below which diversity control can trigger.
@@ -3357,12 +3358,42 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         """
 
         mutable = mutable_dimensions(self.space.param_grid.values())
-        if mutable:
-            index, dimension = random.choice(mutable)
-            individual[index] = dimension.sample()
-        self._repair_individual(individual)
+        retries = getattr(self, "offspring_diversity_retries", 0)
+        if retries and len(mutable) > 1:
+            self._mutate_with_retries(individual, mutable, retries)
+        else:
+            if mutable:
+                index, dimension = random.choice(mutable)
+                individual[index] = dimension.sample()
+            self._repair_individual(individual)
 
         return [individual]
+
+    def _mutate_with_retries(self, individual, mutable, retries):
+        parent = {self._individual_key(individual)}
+        cache = getattr(self, "fitness_cache", {}) if self.use_cache else {}
+        fallback = None
+        for _ in range(min(1 + retries, len(mutable))):
+            index, dimension = mutable.pop(random.randrange(len(mutable)))
+            value = dimension.sample()
+            if value is individual[index]:
+                continue
+            trial = copy(individual)
+            trial[index] = value
+            self._repair_individual(trial)
+            key = self._individual_key(trial)
+            if key in parent:
+                continue
+            if key not in cache:
+                individual[:] = trial
+                return
+            if fallback is None:
+                fallback = trial
+        # A known neighbor can still take part in crossover in the next generation.
+        if fallback is not None:
+            individual[:] = fallback
+        else:
+            self._repair_individual(individual)
 
     def _same_individual(self, left, right):
         return self._individual_key(left) == self._individual_key(right)

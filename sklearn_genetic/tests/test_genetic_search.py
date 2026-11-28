@@ -5597,6 +5597,115 @@ def test_mutation_targets_variable_dimensions_in_a_mixed_grid(monkeypatch):
     assert changed == {1, 4}
 
 
+def test_mutation_tries_another_gene_after_copying_the_parent(monkeypatch):
+    import random
+
+    monkeypatch.setattr(genetic_search, "random", random.Random(17))
+    search = GASearchCV(
+        DecisionTreeClassifier(),
+        offspring_diversity_retries=1,
+        param_grid={
+            "criterion": Categorical(["gini", "entropy"], priors=[1, 0]),
+            "max_features": Categorical([1, 1.0], priors=[0, 1]),
+        },
+    )
+    for _ in range(12):
+        (child,) = search.mutate(["gini", 1])
+        assert child[0] == "gini"
+        assert type(child[1]) is float
+
+
+def test_mutation_compares_missing_sentinels_by_their_candidate_keys(monkeypatch):
+    import random
+
+    monkeypatch.setattr(genetic_search, "random", random.Random(1))
+    model = make_pipeline(SimpleImputer(), DecisionTreeClassifier())
+    search = GASearchCV(
+        model,
+        param_grid={
+            "simpleimputer__missing_values": Categorical([pd.NA, -99], priors=[0, 1]),
+            "decisiontreeclassifier__max_depth": Categorical([2, 3], priors=[1, 0]),
+        },
+        offspring_diversity_retries=1,
+    )
+    assert search.mutate([pd.NA, 2]) == [[-99, 2]]
+
+
+def test_mutation_retries_a_gene_that_repairs_to_the_parent(monkeypatch):
+    import random
+
+    class EvenInteger(Integer):
+        def sample(self):
+            return 3
+
+        def _round_and_clip(self, value):
+            return super()._round_and_clip(value) // 2 * 2
+
+    monkeypatch.setattr(genetic_search, "random", random.Random(1))
+    search = GASearchCV(
+        DecisionTreeClassifier(),
+        param_grid={
+            "max_depth": EvenInteger(2, 4),
+            "criterion": Categorical(["gini", "entropy"], priors=[0, 1]),
+        },
+        offspring_diversity_retries=1,
+    )
+    assert search.mutate([2, "gini"]) == [[2, "entropy"]]
+
+
+def test_mutation_prefers_an_unevaluated_neighbor_and_can_reuse_a_cached_move(monkeypatch):
+    import random
+
+    monkeypatch.setattr(genetic_search, "random", random.Random(17))
+    search = GASearchCV(
+        DecisionTreeClassifier(random_state=7),
+        param_grid={
+            "criterion": Categorical(["gini", "entropy"], priors=[1, 0]),
+            "max_depth": Categorical([2, 3], priors=[1, 0]),
+        },
+        warm_start_configs=[
+            {"criterion": "entropy", "max_depth": 3},
+            {"criterion": "gini", "max_depth": 3},
+            {"criterion": "gini", "max_depth": 2},
+        ],
+        cv=2,
+        population_size=3,
+        generations=0,
+        offspring_diversity_retries=1,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X_train[:40], y_train[:40])
+    for _ in range(12):
+        assert search.mutate(["entropy", 3]) == [["entropy", 2]]
+        # Only depth can change, and the resulting configuration is already cached.
+        assert search.mutate(["gini", 3]) == [["gini", 2]]
+
+
+@pytest.mark.parametrize("retries,draw_count", [(0, 1), (1, 2), (10, 3)])
+def test_mutation_draws_each_axis_once_within_retry_budget(monkeypatch, retries, draw_count):
+    draws = []
+    sample = Categorical.sample
+
+    def record_draw(dimension):
+        draws.append(dimension)
+        return sample(dimension)
+
+    monkeypatch.setattr(Categorical, "sample", record_draw)
+    search = GASearchCV(
+        DecisionTreeClassifier(),
+        param_grid={
+            "criterion": Categorical(["gini", "entropy"], priors=[1, 0]),
+            "splitter": Categorical(["best", "random"], priors=[1, 0]),
+            "max_depth": Categorical([2, 3], priors=[1, 0]),
+        },
+        offspring_diversity_retries=retries,
+    )
+    assert search.mutate(["gini", "best", 2]) == [["gini", "best", 2]]
+    assert len(draws) == len(set(draws)) == draw_count
+
+
 def test_mutation_preserves_an_entirely_fixed_grid():
     search = GASearchCV(
         DecisionTreeClassifier(),
