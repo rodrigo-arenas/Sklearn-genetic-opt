@@ -27,7 +27,7 @@ from sklearn.model_selection import (
 )
 from sklearn.multioutput import MultiOutputRegressor
 from sklearn.neighbors import KNeighborsClassifier, LocalOutlierFactor
-from sklearn.pipeline import make_pipeline
+from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.svm import SVC
 from sklearn.utils.validation import check_is_fitted
@@ -319,10 +319,11 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(
 
 
 @pytest.mark.parametrize(
-    "kind", ["kernel", "distances", "pipeline", "identity", "outlier", "target_regressor"]
+    "kind", ["kernel", "distances", "pipeline", "identity", "outlier", "target_regressor", "voting"]
 )
 def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, monkeypatch):
     from sklearn.compose import TransformedTargetRegressor
+    from sklearn.ensemble import VotingClassifier
     from sklearn.kernel_ridge import KernelRidge
 
     X, y = load_iris(return_X_y=True)
@@ -340,6 +341,8 @@ def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, mo
             estimator = make_pipeline(prefix, estimator)
         elif kind == "target_regressor":
             estimator = TransformedTargetRegressor(regressor=KernelRidge(kernel="precomputed"))
+        elif kind == "voting":
+            estimator = VotingClassifier([("raw", DummyClassifier()), ("kernel", estimator)])
 
     cv_calls = []
     original = genetic_search.cross_validate
@@ -1115,6 +1118,76 @@ def test_feature_union_combines_imputation_and_missing_indicators_inside_folds(a
     mask = selector.get_support()
     reference = clone(estimator).fit(X[:-12, mask], y[:-12])
     np.testing.assert_allclose(selector.predict(X[-12:]), reference.predict(X[-12:, mask]))
+
+
+@pytest.mark.parametrize("members", [None, [None], [("pending", Pipeline(steps=None))]])
+def test_unconfigured_voting_selector_can_be_inspected_before_fit(members):
+    from sklearn.ensemble import VotingClassifier
+
+    selector = GAFeatureSelectionCV(
+        VotingClassifier(members),
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    )
+    assert is_classifier(clone(selector))
+    X, y = load_iris(return_X_y=True)
+    with pytest.raises((ValueError, TypeError)) as native:
+        cross_validate(selector.estimator, X, y, cv=2, error_score="raise")
+    with pytest.raises(type(native.value)) as wrapped:
+        selector.fit(X, y)
+    assert str(wrapped.value) == str(native.value)
+
+
+@pytest.mark.parametrize("family", ["classifier", "regressor"])
+@pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
+def test_voting_models_share_original_selected_columns(family, raw):
+    from sklearn.ensemble import VotingClassifier, VotingRegressor
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression, Ridge
+
+    y = np.tile([0, 0, 1, 1], 20)
+    if raw == "categories":
+        # Both representations map to the same number in the numeric branch.
+        X = np.where(np.column_stack((y, np.tile([0, 1], 40))), "01", "1").astype(object)
+        prep = OneHotEncoder(handle_unknown="ignore")
+    else:
+        X = np.column_stack((y, np.tile([0, 1], 40))).astype(float)
+        X[::9, :] = np.nan
+        X = sparse.csr_matrix(X)
+        prep = SimpleImputer()
+    model = LogisticRegression() if family == "classifier" else Ridge()
+    second = SimpleImputer(strategy="median") if raw == "sparse_missing" else StandardScaler()
+    learners = [
+        ("a", make_pipeline(prep, model)),
+        ("b", make_pipeline(second, model)),
+        ("skip", "drop"),
+    ]
+    if family == "classifier":
+        estimator = VotingClassifier(learners, voting="soft")
+    else:
+        estimator = VotingRegressor(learners)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=1,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[:-8], y[:-8])
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(estimator, X[:-8, mask], y[:-8], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    reference = clone(estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(selector.predict(X[-8:]), reference.predict(X[-8:, mask]))
 
 
 @pytest.mark.parametrize("layout", ["union", "pipeline"])

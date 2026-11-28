@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Voting classifiers and regressors retain category distinctions during
+  genetic feature selection, including when another learner uses numeric
+  preprocessing. Voting pipelines can impute missing features inside each fold.
+
 - Feature selection supports pipelines inside calibrated and threshold-based
   classifiers. Encoders can receive raw categories and imputers can handle
   sparse matrices with missing values during selection and prediction.

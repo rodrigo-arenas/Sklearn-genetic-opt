@@ -201,6 +201,12 @@ For example, `MultiOutputRegressor(make_pipeline(SimpleImputer(), Ridge()))`
 fits its imputers on the selected training columns. A base pipeline starting
 with `OneHotEncoder` can receive string categories directly.
 
+With `VotingClassifier` and `VotingRegressor`, each active learner receives
+the same selected columns. A pipeline with an encoder can distinguish category
+codes such as `"01"` and `"1"` even when another learner converts them to numbers.
+For missing values, use a compatible estimator or imputation pipeline in every
+active branch. Learners set to `"drop"` do not participate.
+
 `CalibratedClassifierCV`, `FixedThresholdClassifier` and
 `TunedThresholdClassifierCV` can also wrap the preprocessing pipeline.
 For example, `CalibratedClassifierCV(make_pipeline(OneHotEncoder(handle_unknown="ignore"), LogisticRegression()), cv=3)`

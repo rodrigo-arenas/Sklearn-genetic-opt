@@ -17,6 +17,7 @@ from sklearn import get_config
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
+from sklearn.ensemble import VotingClassifier, VotingRegressor
 from sklearn.model_selection import (
     FixedThresholdClassifier,
     GroupKFold,
@@ -255,6 +256,13 @@ def _is_feature_identity(step):
     return type(step) is FunctionTransformer and step.func is None and not step.validate
 
 
+def _has_named_steps(steps):
+    return isinstance(steps, (tuple, list)) and all(
+        isinstance(entry, (tuple, list)) and len(entry) == 2 and isinstance(entry[0], str)
+        for entry in steps
+    )
+
+
 def _feature_pipeline_step(estimator, *, last=False):
     """Find the raw feature consumer or the estimator that handles the target."""
     if not last:
@@ -275,7 +283,7 @@ def _feature_pipeline_step(estimator, *, last=False):
             and estimator.estimator is not None
         ):
             return _feature_pipeline_step(estimator.estimator)
-    if type(estimator) is not Pipeline:
+    if type(estimator) is not Pipeline or not _has_named_steps(estimator.steps):
         return estimator
     steps = reversed(estimator.steps) if last else estimator.steps
     identity = None
@@ -290,9 +298,28 @@ def _feature_pipeline_step(estimator, *, last=False):
     return identity
 
 
+def _voting_members(estimator):
+    # An unfitted voter can be inspected or cloned before set_params supplies its
+    # learners. Let sklearn report an invalid configuration when the voter fits.
+    if not isinstance(estimator.estimators, list) or not _has_named_steps(estimator.estimators):
+        return ()
+    active = []
+    for _, member in estimator.estimators:
+        if isinstance(member, str) and member == "drop":
+            continue
+        if not hasattr(member, "fit"):
+            return ()
+        active.append(member)
+    return active
+
+
 def _check_feature_selection_input(estimator):
     first = _feature_pipeline_step(estimator)
     if first is None:
+        return
+    if type(first) in (VotingClassifier, VotingRegressor):
+        for member in _voting_members(first):
+            _check_feature_selection_input(member)
         return
     if validate_data is None:
         pairwise = _safe_tags(first, key="pairwise")
@@ -312,6 +339,9 @@ def _feature_step_allows_nan(estimator, *, in_union=False):
         return first in ("drop", "passthrough")
     if first is None or type(first) is ColumnTransformer:
         return True
+    if type(first) in (VotingClassifier, VotingRegressor):
+        members = _voting_members(first)
+        return bool(members) and all(_feature_step_allows_nan(member) for member in members)
     if type(first) is FeatureUnion:
         # Each active branch receives the same feature matrix.
         return all(
@@ -322,8 +352,29 @@ def _feature_step_allows_nan(estimator, *, in_union=False):
     return _allows_nan(first)
 
 
-def _has_parallel_preprocessing(estimator):
-    return type(_feature_pipeline_step(estimator)) in (ColumnTransformer, FeatureUnion)
+def _feature_input_capabilities(estimator):
+    """Read support for categorical columns and missing values from either tag API."""
+    if validate_data is None:
+        tags = _safe_tags(estimator)
+        kinds = tags["X_types"]
+        return (
+            "2darray" in kinds and ("categorical" in kinds or "string" in kinds),
+            tags["allow_nan"],
+        )
+    inputs = get_tags(estimator).input_tags
+    return inputs.two_d_array and (inputs.categorical or inputs.string), inputs.allow_nan
+
+
+def _has_parallel_preprocessing(estimator, *, voting_member=False):
+    first = _feature_pipeline_step(estimator)
+    if type(first) in (VotingClassifier, VotingRegressor):
+        return any(
+            _has_parallel_preprocessing(member, voting_member=True)
+            for member in _voting_members(first)
+        )
+    return type(first) in (ColumnTransformer, FeatureUnion) or (
+        voting_member and first is not None and _feature_input_capabilities(first)[0]
+    )
 
 
 def _mixed_nullable_frame(X):
@@ -465,14 +516,7 @@ def _check_object_infinity(X):
 
 
 def _feature_input_checks(estimator):
-    if validate_data is None:
-        tags = _safe_tags(estimator)
-        preserve_dtype = "categorical" in tags["X_types"] or "string" in tags["X_types"]
-        allow_nan = tags["allow_nan"]
-    else:
-        inputs = get_tags(estimator).input_tags
-        preserve_dtype = inputs.categorical or inputs.string
-        allow_nan = inputs.allow_nan
+    preserve_dtype, allow_nan = _feature_input_capabilities(estimator)
     return {
         # A numeric branch may accept strings such as "01", while a parallel
         # encoder needs to distinguish that category from "1".
