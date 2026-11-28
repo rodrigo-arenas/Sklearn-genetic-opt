@@ -2488,9 +2488,9 @@ def validation_pipeline_options():
     return {"transform_input": ["X_val"]} if "transform_input" in Pipeline([]).get_params() else {}
 
 
-@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("named, nested", [(False, False), (True, False), (True, True)])
 def test_feature_masks_follow_validation_metadata_through_pipeline(
-    named, tmp_path, validation_pipeline_options
+    named, nested, tmp_path, validation_pipeline_options
 ):
     from sklearn import config_context
     from joblib import parallel_config
@@ -2517,6 +2517,13 @@ def test_feature_masks_follow_validation_metadata_through_pipeline(
             memory=str(tmp_path) if named else None,
             **validation_pipeline_options,
         )
+        if nested:
+            estimator = GridSearchCV(
+                estimator,
+                {"histgradientboostingclassifier__max_leaf_nodes": [3, 5]},
+                cv=2,
+                error_score="raise",
+            )
         selector = GAFeatureSelectionCV(
             estimator,
             cv=2,
@@ -2564,12 +2571,33 @@ def test_feature_masks_follow_validation_metadata_through_pipeline(
         np.testing.assert_allclose(
             selector.predict_proba(validation), native.predict_proba(reduced)
         )
-        np.testing.assert_allclose(
-            selector.best_estimator_[-1].validation_score_, native[-1].validation_score_
-        )
+        winner = selector.best_estimator_
+        if nested:
+            winner, native = winner.best_estimator_, native.best_estimator_
+        np.testing.assert_allclose(winner[-1].validation_score_, native[-1].validation_score_)
 
 
-def test_validation_feature_mask_is_local_to_the_routed_recipient(validation_pipeline_options):
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "direct",
+        "grid",
+        "randomized",
+        "genetic",
+        "tuned",
+        "double",
+        "replace_grid",
+        "replace_randomized",
+        "replace_genetic",
+        "replace_classifier",
+        "replace_grid_space",
+        "replace_nested_space",
+        "step",
+    ],
+)
+def test_validation_feature_mask_is_local_to_the_routed_recipient(
+    validation_pipeline_options, wrapper
+):
     from sklearn import config_context
     from sklearn.pipeline import Pipeline
 
@@ -2593,8 +2621,61 @@ def test_validation_feature_mask_is_local_to_the_routed_recipient(validation_pip
         )
         pipeline = make_pipeline(FunctionTransformer(), classifier, **validation_pipeline_options)
         scorer = make_scorer(reference_width).set_score_request(reference="external")
+        model = pipeline
+        options = {"cv": 2, "scoring": scorer, "error_score": "raise"}
+        base = wrapper.removeprefix("replace_")
+        if base in ("grid", "tuned", "double", "classifier", "grid_space", "nested_space", "step"):
+            if base in ("grid_space", "nested_space") and validation_pipeline_options:
+                pipeline.set_params(transform_input=None)
+            grid = {}
+            if base == "step":
+                # The candidate binds the alias to a different local argument.
+                pipeline.set_params(
+                    externaldataclassifier=clone(classifier).set_fit_request(X_val=False)
+                )
+                grid["externaldataclassifier"] = [classifier]
+            if wrapper == "tuned" and validation_pipeline_options:
+                # Each candidate replaces the template value before sklearn validates it.
+                pipeline.set_params(transform_input=42)
+                grid["transform_input"] = [["X_val"]]
+            model = GridSearchCV(
+                classifier if base == "classifier" else pipeline,
+                grid,
+                **options,
+            )
+        elif base == "randomized":
+            from sklearn.model_selection import RandomizedSearchCV
+
+            model = RandomizedSearchCV(pipeline, {}, n_iter=1, random_state=11, **options)
+        elif base == "genetic":
+            from ..space import Categorical
+
+            model = GASearchCV(
+                pipeline,
+                param_grid={
+                    "externaldataclassifier__strategy": Categorical(["prior", "most_frequent"])
+                },
+                **options,
+                population_size=4,
+                generations=0,
+                n_jobs=1,
+                random_state=11,
+                verbose=False,
+            )
+        if wrapper == "double" or wrapper.startswith("replace_"):
+            replacements = {}
+            if base in ("grid_space", "nested_space"):
+                key = "transform_input"
+                if base == "nested_space":
+                    model = GridSearchCV(model, {"param_grid": [{}]}, **options)
+                    key = "estimator__transform_input"
+                if validation_pipeline_options:
+                    replacements = {"param_grid": [{key: [["X_val"]]}]}
+            elif wrapper != "double":
+                replacements = {"estimator": [clone(pipeline)]}
+            model = GridSearchCV(model, replacements, **options)
         selector = GAFeatureSelectionCV(
-            pipeline,
+            model,
             scoring=scorer,
             cv=2,
             population_size=4,
@@ -2606,8 +2687,24 @@ def test_validation_feature_mask_is_local_to_the_routed_recipient(validation_pip
             error_score="raise",
         ).fit(X, y, external=reference)
     assert selector.best_score_ == X.shape[1]
-    assert type(selector.best_estimator_) is Pipeline
-    fitted = selector.best_estimator_[-1]
+    winner = selector.best_estimator_
+    template = model
+    while hasattr(template, "estimator"):
+        assert type(winner) is type(template)
+        assert type(winner.estimator) is type(template.estimator)
+        assert winner.best_score_ == X.shape[1]
+        if type(winner) is GASearchCV:
+            assert winner.estimator_ is winner.best_estimator_
+        next_template = template.estimator
+        if "estimator" in winner.best_params_:
+            next_template = clone(next_template).set_params(**winner.best_params_)
+            assert type(winner.best_params_["estimator"]) is Pipeline
+            assert all(
+                type(params["estimator"]) is Pipeline for params in winner.cv_results_["params"]
+            )
+        winner, template = winner.best_estimator_, next_template
+    assert type(winner) is Pipeline
+    fitted = winner[-1]
     mask = selector.get_support() if validation_pipeline_options else slice(None)
     np.testing.assert_array_equal(fitted.projected_[0].toarray(), X[:7, mask])
     np.testing.assert_array_equal(fitted.projected_[1], X[-8:, mask])
@@ -2630,9 +2727,9 @@ def _validation_label_selector(model, pipeline_options):
     )
 
 
-@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("grouped,nested", [(False, False), (True, False), (False, True)])
 def test_fit_predict_keeps_fit_only_metadata_in_candidate_folds(
-    validation_pipeline_options, grouped
+    validation_pipeline_options, grouped, nested
 ):
     from sklearn import config_context
     from sklearn.utils.metadata_routing import MetadataRouter, MethodMapping
@@ -2660,6 +2757,22 @@ def test_fit_predict_keeps_fit_only_metadata_in_candidate_folds(
     with config_context(enable_metadata_routing=True):
         model = FitReference().set_fit_request(**{"groups" if grouped else "X_val": True})
         selector = _validation_label_selector(model, validation_pipeline_options)
+        if nested:
+            from ..space import Categorical
+
+            inner = GASearchCV(
+                selector.estimator,
+                param_grid={"verbose": Categorical([False])},
+                scoring="accuracy",
+                population_size=4,
+                generations=0,
+                cv=2,
+                n_jobs=1,
+                random_state=11,
+                verbose=False,
+                error_score="raise",
+            )
+            selector.set_params(estimator=inner)
         if grouped:
             selector.set_params(cv=GroupKFold(2))
             params = {"groups": np.arange(len(y)) % 6}
@@ -2691,6 +2804,41 @@ def test_fit_predict_projects_only_declared_training_metadata(validation_pipelin
         np.testing.assert_allclose(
             labels, np.full(len(X), reference[:, mask].sum() - reference.sum())
         )
+
+
+def test_nested_search_keeps_native_pipeline_for_undeclared_validation_input(
+    validation_pipeline_options,
+):
+    from sklearn import config_context
+
+    class ExternalReference(DummyClassifier):
+        def fit(self, X, y, *, reference):
+            assert reference.shape[1] == 4
+            return super().fit(X, y)
+
+    def native_score(estimator, X, y):
+        assert type(estimator) is Pipeline
+        return estimator.score(X, y)
+
+    X, y = load_iris(return_X_y=True)
+    with config_context(enable_metadata_routing=True):
+        model = make_pipeline(
+            FunctionTransformer(), ExternalReference().set_fit_request(reference=True)
+        )
+        grid = {"transform_input": [None, ["unused"]]} if validation_pipeline_options else {}
+        search = GridSearchCV(model, grid, cv=2, scoring=native_score, error_score="raise")
+        selector = GAFeatureSelectionCV(
+            search,
+            cv=2,
+            population_size=4,
+            generations=0,
+            max_features=2,
+            random_state=11,
+            n_jobs=1,
+            verbose=False,
+            error_score="raise",
+        ).fit(X, y, reference=X[:7])
+    assert type(selector.best_estimator_.best_estimator_) is Pipeline
 
 
 @pytest.mark.parametrize("declared", ["X_val", "sample_weight"])

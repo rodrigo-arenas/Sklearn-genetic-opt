@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection projects validation metadata for pipelines inside grid,
+  randomized and genetic searches, including a tuned `transform_input`.
+
 - A fitted feature selector keeps its input validation and category handling
   when `set_params` changes the estimator for the next fit.
 

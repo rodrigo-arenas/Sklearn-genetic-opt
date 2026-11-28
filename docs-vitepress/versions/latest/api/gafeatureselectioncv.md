@@ -507,7 +507,11 @@ separate validation set for early stopping. Enable metadata routing and list
 `X_val` in the wrapped pipeline's `transform_input`. Pass all original
 columns to the selector. Each candidate and finalist uses its own feature
 mask on the validation matrix, then transforms it with preprocessing fitted
-on that fold's training rows. The final refit uses the winning mask.
+on that fold's training rows. The final refit uses the winning mask. The same
+rule applies when `GridSearchCV`, `RandomizedSearchCV` or `GASearchCV` fits
+the pipeline. The search can also set `transform_input` in its parameter
+space. If a scorer uses the same external alias, it receives its original
+matrix while the pipeline receives the columns declared for transformation.
 
 ```python
 from sklearn import config_context

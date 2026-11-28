@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 from contextlib import ExitStack, contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from functools import wraps
 import inspect
 from itertools import chain
@@ -503,11 +503,16 @@ def _candidate_feature_support(estimator, grid, supports):
     return supports(estimator)
 
 
+def _search_grids(search):
+    space = (
+        search.param_distributions if isinstance(search, RandomizedSearchCV) else search.param_grid
+    )
+    return space if isinstance(space, (tuple, list)) else (space,)
+
+
 def _search_feature_support(search, supports, *, concrete_only=False):
     # Read input-facing parameter paths without expanding the grid or mutating a fitted estimator.
-    space = search.param_distributions if type(search) is RandomizedSearchCV else search.param_grid
-    grids = space if isinstance(space, (tuple, list)) else (space,)
-    for grid in grids:
+    for grid in _search_grids(search):
         if not isinstance(grid, dict) or not all(isinstance(name, str) for name in grid):
             grid = {}
         elif concrete_only:
@@ -731,8 +736,7 @@ def _select_metadata_columns(value, mask):
     return _safe_indexing(matrix, mask, axis=1)
 
 
-class _FeatureMetadataPipeline(Pipeline):
-    """Project declared feature metadata after routing has resolved each recipient's aliases."""
+class _FeatureMaskOnClone:
 
     _feature_mask = None
 
@@ -740,6 +744,10 @@ class _FeatureMetadataPipeline(Pipeline):
         candidate = super().__sklearn_clone__()
         candidate._feature_mask = self._feature_mask
         return candidate
+
+
+class _FeatureMetadataPipeline(_FeatureMaskOnClone, Pipeline):
+    """Project declared feature metadata after routing has resolved each recipient's aliases."""
 
     def _check_method_params(self, method, props, **kwargs):
         routed = super()._check_method_params(method, props, **kwargs)
@@ -754,6 +762,74 @@ class _FeatureMetadataPipeline(Pipeline):
                                 requested[name], self._feature_mask
                             )
         return routed
+
+
+def _copy_metadata_estimator(estimator, cls):
+    candidate = cls(**estimator.get_params(deep=False))
+    # Preserve per-instance configuration, including metadata requests and callbacks.
+    vars(candidate).update(vars(estimator))
+    return candidate
+
+
+def _receiver_options(search):
+    # Only paths through nested searches can configure the receiving pipeline.
+    for grid in _search_grids(search):
+        if not isinstance(grid, dict):
+            continue
+        for key in grid:
+            if isinstance(key, str):
+                *parents, name = key.split("__")
+                if all(parent == "estimator" for parent in parents):
+                    yield name, _feature_choices(grid, key, None)
+
+
+_SEARCH_RECEIVER_SETTINGS = {"estimator", "param_grid", "param_distributions"}
+
+
+def _masked_search_receiver(search, mask, can_declare=False):
+    settings = {name for name, _ in _receiver_options(search)}
+    return _masked_metadata_estimator(
+        search.estimator,
+        mask,
+        can_reconfigure=bool(settings & _SEARCH_RECEIVER_SETTINGS),
+        can_declare=can_declare or "transform_input" in settings,
+    )
+
+
+def _masked_metadata_estimator(estimator, mask, *, can_reconfigure=False, can_declare=False):
+    if type(estimator) is Pipeline:
+        if not can_declare and not (
+            isinstance(estimator.transform_input, list) and estimator.transform_input
+        ):
+            return estimator
+        candidate = _copy_metadata_estimator(estimator, _FeatureMetadataPipeline)
+        candidate._feature_mask = mask
+        return candidate
+    if type(estimator) in _FEATURE_SEARCHES:
+        if can_reconfigure:
+            candidate = _copy_metadata_estimator(estimator, _MASKED_SEARCH_TYPES[type(estimator)])
+            candidate._feature_mask = mask
+        else:
+            candidate = copy(estimator)
+        candidate.estimator = _masked_search_receiver(estimator, mask, can_declare)
+        return candidate
+    return estimator
+
+
+def _restore_metadata_pipeline(estimator):
+    """Remove training-only mask adapters before exposing the fitted search."""
+    native_cls = _NATIVE_METADATA_TYPES.get(type(estimator))
+    if native_cls is not None:
+        estimator = _copy_metadata_estimator(estimator, native_cls)
+        vars(estimator).pop("_feature_mask", None)
+    if type(estimator) in _FEATURE_SEARCHES:
+        estimator.estimator = _restore_metadata_pipeline(estimator.estimator)
+        if hasattr(estimator, "best_estimator_"):
+            winner = _restore_metadata_pipeline(estimator.best_estimator_)
+            estimator.best_estimator_ = winner
+            if type(estimator) is GASearchCV:
+                estimator.estimator_ = winner
+    return estimator
 
 
 def _check_object_infinity(X):
@@ -3439,6 +3515,36 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 _FEATURE_SEARCHES = (GridSearchCV, RandomizedSearchCV, GASearchCV)
 
 
+class _MaskConfiguredSearch(_FeatureMaskOnClone):
+    def set_params(self, **params):
+        super().set_params(**params)
+        # A candidate can replace the estimator, its search space, or a nested declaration.
+        if self._feature_mask is not None and params:
+            self.estimator = _masked_search_receiver(self, self._feature_mask)
+        return self
+
+
+class _FeatureMetadataGridSearch(_MaskConfiguredSearch, GridSearchCV):
+    pass
+
+
+class _FeatureMetadataRandomizedSearch(_MaskConfiguredSearch, RandomizedSearchCV):
+    pass
+
+
+class _FeatureMetadataGeneticSearch(_MaskConfiguredSearch, GASearchCV):
+    pass
+
+
+_MASKED_SEARCH_TYPES = {
+    GridSearchCV: _FeatureMetadataGridSearch,
+    RandomizedSearchCV: _FeatureMetadataRandomizedSearch,
+    GASearchCV: _FeatureMetadataGeneticSearch,
+}
+_NATIVE_METADATA_TYPES = {masked: native for native, masked in _MASKED_SEARCH_TYPES.items()}
+_NATIVE_METADATA_TYPES[_FeatureMetadataPipeline] = Pipeline
+
+
 class GAFeatureSelectionCV(
     _FinalSelectionMixin, GeneticEstimatorMixin, MetaEstimatorMixin, SelectorMixin, BaseEstimator
 ):
@@ -4088,45 +4194,77 @@ class GAFeatureSelectionCV(
         }
 
     def _has_feature_metadata(self, method, metadata):
+        if not _routing_enabled() or (not metadata and self.groups_ is None):
+            return False
         estimator = self.estimator
-        if (
-            type(estimator) is not Pipeline
-            or not getattr(estimator, "transform_input", None)
-            or not _routing_enabled()
-            or (not metadata and self.groups_ is None)
+        nested = type(estimator) in _FEATURE_SEARCHES
+        unknown_receiver = False
+        declarations = set()
+        settings = set()
+        while type(estimator) in _FEATURE_SEARCHES:
+            for name, choices in _receiver_options(estimator):
+                settings.add(name)
+                if name != "transform_input":
+                    continue
+                if choices is None:
+                    # A distribution cannot be inspected without drawing it.
+                    unknown_receiver = True
+                else:
+                    for names in choices:
+                        if isinstance(names, list):
+                            declarations.update(key for key in names if isinstance(key, str))
+            estimator = estimator.estimator
+        unknown_receiver |= bool(settings & _SEARCH_RECEIVER_SETTINGS)
+        if type(estimator) is Pipeline:
+            if not hasattr(estimator, "transform_input"):
+                return False
+            if isinstance(estimator.transform_input, list):
+                declarations.update(
+                    name for name in estimator.transform_input if isinstance(name, str)
+                )
+            if not (declarations or unknown_receiver):
+                return False
+            if declarations and settings and _has_named_steps(estimator.steps):
+                unknown_receiver |= "steps" in settings or any(
+                    name in settings for name, _ in estimator.steps
+                )
+        elif (
+            not unknown_receiver or "transform_input" not in inspect.signature(Pipeline).parameters
         ):
             return False
         if self.groups_ is not None and getattr(self, "_route_candidate_groups", True):
             metadata = {**metadata, "groups": self.groups_}
-        router = estimator.get_metadata_routing()
         matrices = {}
-        for name in router.consumes(method, metadata):
-            value = metadata[name]
+        for name, value in metadata.items():
             parts = value if isinstance(value, tuple) else (value,)
             if any(_metadata_feature_matrix(part, self.n_features) is not None for part in parts):
                 matrices[name] = value
-        if not matrices:
-            return False
-        try:
-            routed = router.route_params(caller=method, params=matrices)
-        except UnsetMetadataPassedError:
-            # Native fold fitting applies error_score to a pipeline with an unset request.
-            return False
-        return any(
-            name in estimator.transform_input
-            for methods in routed.values()
-            for inputs in methods.values()
-            for name in inputs
-        )
+        if not matrices or unknown_receiver:
+            return bool(matrices)
+        router = estimator.get_metadata_routing()
+        # An inner search also runs candidate fits before using its winner's fit_predict.
+        for caller in ("fit", method) if nested and method != "fit" else (method,):
+            consumed = {key: matrices[key] for key in router.consumes(caller, matrices)}
+            if not consumed:
+                continue
+            try:
+                routed = router.route_params(caller=caller, params=consumed)
+            except UnsetMetadataPassedError:
+                # Native fold fitting applies error_score to a pipeline with an unset request.
+                continue
+            if any(
+                name in declarations
+                for methods in routed.values()
+                for inputs in methods.values()
+                for name in inputs
+            ):
+                return True
+        return False
 
     def _feature_estimator(self, estimator, mask):
         if not getattr(self, "_mask_fit_metadata", False) or mask.all():
             return estimator
-        candidate = _FeatureMetadataPipeline(**estimator.get_params(deep=False))
-        # Preserve sklearn's per-instance configuration, including callbacks.
-        vars(candidate).update(vars(estimator))
-        candidate._feature_mask = mask
-        return candidate
+        return _masked_metadata_estimator(estimator, mask)
 
     def _select_feature_columns(self, mask):
         if self.preserve_dataframe:
@@ -4538,8 +4676,7 @@ class GAFeatureSelectionCV(
                             method, trainer, columns, targets, winner_params
                         )
                 if trainer is not best_estimator:
-                    # Return the original pipeline type with the fitted, possibly cached steps.
-                    best_estimator.steps = trainer.steps
+                    best_estimator = _restore_metadata_pipeline(trainer)
                 self.best_estimator_ = self.estimator_ = best_estimator
 
             if optimizer is None:
