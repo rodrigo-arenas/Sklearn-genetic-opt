@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Search spaces
 
+- Smart initialization skips duplicate retries once it has covered the
+  combinations that categorical priors can sample. Explicit warm starts and
+  estimator defaults can still introduce zero-weight categories.
+
 - `Integer(lower, upper, distribution="log-uniform")` samples positive integer
   hyperparameters across orders of magnitude. Smart initialization, random
   draws and the five built-in optimization backends use the same integer bins.

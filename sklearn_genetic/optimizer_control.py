@@ -189,34 +189,49 @@ def local_search_enabled(estimator):
     return getattr(estimator, "local_search", False)
 
 
-def finite_search_space_size(estimator, limit):
-    """Count reachable cached configurations only when coverage is possible."""
-    if not getattr(estimator, "use_cache", False):
+def finite_search_space_size(estimator, limit, *, restricted_choices=None, seeds=()):
+    """Count the declared space, or sampleable rows plus distinct seeds for initialization."""
+    if not restricted_choices and not getattr(estimator, "use_cache", False):
         return None
     if hasattr(estimator, "space"):
+        space = estimator.space
         size = 1
-        for name, dimension in estimator.space.param_grid.items():
+        seed_only = set()
+        for axis, (name, dimension) in enumerate(space.param_grid.items()):
             if isinstance(dimension, Integer):
                 size *= dimension.upper - dimension.lower + 1
             elif isinstance(dimension, Categorical):
-                choices = {
-                    _nan_category_key(value) or _hashable_key(value) for value in dimension.choices
-                }
-                if any(not _definite_equality(value, value) for value in choices):
+                values = dimension.choices
+                restricted = restricted_choices and name in restricted_choices
+                if restricted:
+                    values = [values[index] for index in restricted_choices[name]]
+                choices = {_nan_category_key(value) or _hashable_key(value) for value in values}
+                # Initialization draws the original choice objects, so sets can
+                # match a sentinel such as pandas.NA by identity. Persisted
+                # evaluations still need keys that compare equal after copying.
+                if not restricted_choices and any(
+                    not _definite_equality(value, value) for value in choices
+                ):
                     return None
-                if name in estimator.space._typed_categories:
-                    choices = {
-                        estimator.space._category_key(name, value) for value in dimension.choices
-                    }
+                if name in space._typed_categories:
+                    choices = {space._category_key(name, value) for value in values}
                 size *= len(choices)
+                if restricted:
+                    # A warm start or estimator default can lie outside several
+                    # sampled axes. Count its row only once in the retry limit.
+                    seed_only.update(
+                        i
+                        for i, row in enumerate(seeds)
+                        if space._category_key(name, row[axis]) not in choices
+                    )
             elif isinstance(dimension, Continuous):
                 if dimension.lower != dimension.upper:
                     return None
             else:
                 return None
-            if size > limit:
+            if size + len(seed_only) > limit:
                 return None
-        return size
+        return size + len(seed_only)
     if hasattr(estimator, "n_features"):
         maximum = int(estimator.max_features or estimator.n_features)
         size = 0

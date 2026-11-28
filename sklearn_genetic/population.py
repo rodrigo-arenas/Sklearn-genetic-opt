@@ -143,6 +143,7 @@ def smart_search_population(estimator, toolbox, individual_cls):
 
     remaining = population_size - len(population)
     categorical_indices = {}
+    restricted_choices = {}
     for parameter, dimension in estimator.space.param_grid.items():
         if isinstance(dimension, Categorical):
             if not remaining:
@@ -153,6 +154,8 @@ def smart_search_population(estimator, toolbox, individual_cls):
                 priors = np.asarray(dimension.priors, dtype=float)
                 eligible = np.flatnonzero(priors).tolist()
                 weights = priors[eligible]
+                if len(eligible) < len(dimension.choices):
+                    restricted_choices[parameter] = eligible
             if weights is None or np.all(weights == weights[0]):
                 # Sample equal-weight choices uniformly without replacement per cycle.
                 choices = random.sample(eligible, k=min(remaining, len(eligible)))
@@ -225,7 +228,11 @@ def smart_search_population(estimator, toolbox, individual_cls):
             population, seen_individuals, individual_values, individual_cls, key
         )
 
-    space_size = finite_search_space_size(estimator, population_size)
+    if len(population) == population_size:
+        return population
+    space_size = finite_search_space_size(
+        estimator, population_size, restricted_choices=restricted_choices, seeds=population
+    )
     attempts = 0
     max_attempts = max(100, population_size * 20)
     while (

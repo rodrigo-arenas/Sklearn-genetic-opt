@@ -5075,6 +5075,88 @@ def test_saturated_initial_population_avoids_impossible_unique_sampling(monkeypa
     assert search.predict(data).shape == (40,)
 
 
+@pytest.mark.parametrize("use_cache", [True, False])
+@pytest.mark.parametrize(
+    "choices,warm_start",
+    [
+        ({"criterion": ["gini", "entropy", "log_loss"]}, {}),
+        ({"criterion": ["gini", "entropy", "log_loss"]}, {"criterion": "entropy"}),
+        (
+            {"criterion": ["gini", "entropy", "log_loss"], "splitter": ["best", "random"]},
+            {"criterion": "entropy", "splitter": "random"},
+        ),
+        ({"imputer__missing_values": [pd.NA, -99]}, {}),
+    ],
+    ids=["no-seed", "one-zero-weight-axis", "two-zero-weight-axes", "pandas-missing-marker"],
+)
+def test_zero_prior_categories_do_not_trigger_impossible_draws(
+    monkeypatch, use_cache, choices, warm_start
+):
+    calls = 0
+    sample = Categorical.sample
+
+    def counted_sample(dimension):
+        nonlocal calls
+        calls += 1
+        return sample(dimension)
+
+    monkeypatch.setattr(Categorical, "sample", counted_sample)
+    grid = {
+        name: Categorical(values, priors=[1] + [0] * (len(values) - 1))
+        for name, values in choices.items()
+    }
+    default = {name: values[0] for name, values in choices.items()}
+    tree = DecisionTreeClassifier(random_state=17)
+    estimator = (
+        Pipeline([("imputer", SimpleImputer(missing_values=pd.NA)), ("tree", tree)])
+        if "imputer__missing_values" in choices
+        else tree
+    )
+    search = GASearchCV(
+        estimator,
+        param_grid=grid,
+        warm_start_configs=[warm_start] * 2 if warm_start else [],
+        population_size=12,
+        generations=0,
+        random_state=17,
+        cv=2,
+        n_jobs=1,
+        verbose=False,
+        use_cache=use_cache,
+        error_score="raise",
+    ).fit(X_train[:40], y_train[:40])
+    prefix = [warm_start, default] if warm_start else [default]
+    assert search.cv_results_["params"] == prefix + [default] * (12 - len(prefix))
+    assert search.fit_stats_["cross_validate_calls"] == (len(prefix) if use_cache else 12)
+    assert not search.search_space_exhausted_
+    assert calls == (12 - len(prefix)) * len(grid)
+
+
+def test_zero_weight_seeds_do_not_hide_reachable_categorical_combinations():
+    search = GASearchCV(
+        DecisionTreeClassifier(criterion="log_loss", splitter="random", random_state=17),
+        param_grid={
+            "criterion": Categorical(["gini", "entropy", "log_loss"], priors=[0.5, 0.5, 0]),
+            "splitter": Categorical(["best", "random"]),
+        },
+        warm_start_configs=[{"criterion": "log_loss", "splitter": "best"}],
+        population_size=8,
+        generations=0,
+        random_state=17,
+        cv=2,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    ).fit(X_train[:40], y_train[:40])
+    pairs = [(row["criterion"], row["splitter"]) for row in search.cv_results_["params"]]
+    assert pairs[:2] == [("log_loss", "best"), ("log_loss", "random")]
+    assert set(pairs[2:6]) == {
+        (criterion, splitter)
+        for criterion in ("gini", "entropy")
+        for splitter in ("best", "random")
+    }
+
+
 def test_feature_population_stays_full_when_retries_only_draw_one_mask(monkeypatch):
     import random
 
