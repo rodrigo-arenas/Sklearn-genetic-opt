@@ -369,7 +369,11 @@ Set `preserve_dataframe="align_named_columns"` to reuse a `ColumnTransformer`
 that assigns specific input names to each branch. For every mask, a branch
 receives its surviving columns in the declared order. A surviving scalar name
 still gives a one-dimensional input to a text vectorizer. A branch with no
-surviving columns is skipped. Misspelled names still raise scikit-learn's
+surviving columns is skipped. With unique input names, a slice such as
+`slice("age", "income")` includes the selected columns from that interval in
+the original frame, even if the mask drops either endpoint. This applies
+to closed and open-ended ranges with the default step or a step of one.
+Misspelled names still raise scikit-learn's
 column-selection error. This applies to a `ColumnTransformer` used directly
 or as the first active step of a pipeline. With a `FeatureUnion` at the
 input, each parallel branch can use its own named `ColumnTransformer`.

@@ -1499,6 +1499,44 @@ def test_fixed_column_errors_reach_the_search(mode, names):
         selector.fit(X, X["amount"], callbacks=CVBudgetStopping(1))
 
 
+@pytest.mark.parametrize(
+    "start, stop, retained",
+    [
+        ("start", "end", ["middle"]),
+        ("start", "middle", ["middle"]),
+        (None, "end", ["before", "middle"]),
+        ("start", None, ["middle", "after"]),
+    ],
+)
+def test_aligned_label_slices_keep_the_original_column_interval(start, stop, retained):
+    from sklearn.compose import make_column_transformer
+
+    frame = pd.DataFrame(
+        np.arange(120).reshape(24, 5), columns=["before", "start", "middle", "end", "after"]
+    )
+    mask = [True, False, True, False, True]
+    prep = make_column_transformer(("passthrough", slice(start, stop)))
+    pipeline = make_pipeline(prep, DecisionTreeRegressor(random_state=17))
+    search = GAFeatureSelectionCV(
+        pipeline,
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        random_state=17,
+        cv=2,
+        n_jobs=1,
+        error_score="raise",
+        verbose=False,
+    ).fit(frame.iloc[:20], frame["middle"].iloc[:20], callbacks=CVBudgetStopping(1))
+
+    held_out = frame.iloc[20:]
+    np.testing.assert_array_equal(search.get_support(), mask)
+    np.testing.assert_array_equal(
+        search.best_estimator_[:-1].transform(held_out.loc[:, mask]), held_out[retained]
+    )
+
+
 def test_feature_selection_keeps_nan_validation_inside_the_pipeline():
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline

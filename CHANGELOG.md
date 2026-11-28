@@ -10,7 +10,8 @@ for upgrade guidance and links to the API examples.
 - Feature selection supports fixed named columns in an input `ColumnTransformer`
   with `preserve_dataframe="align_named_columns"`. Each branch receives the
   names selected by the candidate mask during validation and refit, including
-  when a `FeatureUnion` runs several column transformers in parallel.
+  when a `FeatureUnion` runs several column transformers in parallel. Named
+  slices keep their original inclusive range when a mask drops an endpoint.
 
 - Feature selection now accepts `HalvingGridSearchCV` and
   `HalvingRandomSearchCV` with categorical or sparse preprocessing, multi-output

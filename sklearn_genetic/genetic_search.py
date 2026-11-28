@@ -1009,7 +1009,21 @@ class _BoostingSelectionInput(_SelectionInput):
     native_array = True
 
 
-def _retained_column_names(columns, omitted):
+def _retained_column_names(columns, names, omitted):
+    if isinstance(columns, slice):
+        bounds = [bound for bound in (columns.start, columns.stop) if bound is not None]
+        unit_step = columns.step is None or (
+            isinstance(columns.step, (int, np.integer)) and columns.step == 1
+        )
+        if (
+            unit_step
+            and names.is_unique
+            and all(type(bound) is str and bound in names for bound in bounds)
+            and any(bound in omitted for bound in bounds)
+        ):
+            interval = names[names.slice_indexer(columns.start, columns.stop)]
+            return interval[~interval.isin(omitted)].to_numpy()
+        return columns
     # sklearn checks exact scalar types in Python sequences, but uses dtype for arrays.
     if type(columns) is str:
         return [] if columns in omitted else columns
@@ -1056,7 +1070,7 @@ def _project_named_columns(estimator, names, mask):
             if not isinstance(branch, (tuple, list)) or len(branch) != 3:
                 return estimator
             name, transformer, columns = branch
-            kept = _retained_column_names(columns, omitted)
+            kept = _retained_column_names(columns, names, omitted)
             changed |= kept is not columns
             branches.append((name, transformer, kept))
         if changed:
@@ -4024,9 +4038,9 @@ class GAFeatureSelectionCV(
         dtypes, to the wrapped estimator during validation, refit and
         prediction. Both enabled modes require a DataFrame. With True,
         fixed column names are required. With 'align_named_columns', an input
-        ColumnTransformer selects the surviving names from each fixed scalar
-        or list of names. Alignment also applies at the start of a Pipeline
-        and in branches of an input FeatureUnion.
+        ColumnTransformer keeps the surviving columns from a fixed name, list
+        of names or inclusive named slice. Alignment also applies at the start
+        of a Pipeline and in branches of an input FeatureUnion.
         Use ``set_output`` to control the container returned by ``transform``.
 
     ensemble_sample_weight : bool, default=False
