@@ -271,6 +271,8 @@ splitter or active finalist splitter requests them. For example, an outer
 `GroupKFold` can consume `params={"groups": groups}` while a pipeline's
 `GAFeatureSelectionCV(cv=3)` uses ordinary inner folds. An explicit
 `set_fit_request(groups=None)` makes the selector reject routed group labels.
+Use `GroupKFold.set_split_request` on each splitter to supply
+[different group labels for search and finalist folds](../guide/understand-cv#group-labels-in-pipelines-and-nested-validation).
 Finalist validation
 runs when refitting and `final_selection` are enabled. See
 [grouped finalist validation](../tutorials/optimizer-backends#route-groups-to-feature-finalists)

@@ -433,6 +433,23 @@ def _custom_split_accepts_groups(cv):
     )
 
 
+def _exclude_canonical_groups(request, method="split"):
+    # The search handles its named groups argument. Keep every other request
+    # from the splitter, including requests forwarded to its children.
+    components = method.split("_") if method in ("fit_transform", "fit_predict") else (method,)
+    if isinstance(request, MetadataRouter):
+        for _, child in request:
+            for caller, callee in child.mapping:
+                if caller == method or caller in components:
+                    _exclude_canonical_groups(child.router, callee)
+    else:
+        for name in components:
+            method_request = getattr(request, name)
+            for param, alias in tuple(method_request.requests.items()):
+                if alias == "groups" or (param == "groups" and alias in (True, None, WARN)):
+                    method_request.add_request(param=param, alias=False)
+
+
 _FINALIST_PREFIX_MIN_ROWS = 1024
 
 
@@ -838,26 +855,29 @@ class _FinalSelectionMixin:
             _validate_explicit_folds(splits, _num_samples(self.X_), parameter="final_selection_cv")
         return splits
 
-    def _routed_split_groups(self, cv, groups, other_cv):
+    def _routed_split_params(self, cv, groups, other_cv):
         request = get_routing_for_object(cv)
-        if isinstance(request, MetadataRequest):
+        params = getattr(self, "_fit_params", {})
+        if groups is not None:
+            params = {**params, "groups": groups}
+        router = MetadataRouter(owner=type(self).__name__).add(
+            splitter=request, method_mapping=MethodMapping().add(caller="fit", callee="split")
+        )
+        routed = router.route_params(caller="fit", params=params).splitter.split
+        if groups is not None and isinstance(request, MetadataRequest):
             split_requests = request.split.requests
             if "groups" not in split_requests and "groups" not in split_requests.values():
                 if _custom_split_accepts_groups(cv):
-                    return {"groups": groups}
-                if (
+                    routed["groups"] = groups
+                elif (
                     _split_accepts_groups(getattr(cv, "split", None)) is False
                     and _split_accepts_groups(getattr(other_cv, "split", None)) is not True
                     and not self.get_metadata_routing().consumes("fit", ["groups"])
                 ):
                     # Keep an unsupported direct groups argument visible to the
                     # caller when no active component can use it.
-                    return {"groups": groups}
-                return {}
-        router = MetadataRouter(owner=type(self).__name__).add(
-            splitter=request, method_mapping=MethodMapping().add(caller="fit", callee="split")
-        )
-        return router.route_params(caller="fit", params={"groups": groups}).splitter.split
+                    routed["groups"] = groups
+        return routed
 
     def _materialize_cv_splits(self, cv, *, classifier, copy_indices=True, other_cv=None):
         explicit = cv is not None and not isinstance(cv, Integral)
@@ -875,11 +895,12 @@ class _FinalSelectionMixin:
             groups = getattr(self, "groups_", None)
             groups_kwargs = {"groups": groups} if explicit and groups is not None else {}
             if (
-                groups_kwargs
+                explicit
                 and _routing_enabled()
                 and getattr(self, "_route_candidate_groups", True)
+                and (groups is not None or getattr(self, "_fit_params", None))
             ):
-                groups_kwargs = self._routed_split_groups(cv, groups, other_cv)
+                groups_kwargs = self._routed_split_params(cv, groups, other_cv)
             elif (
                 groups_kwargs
                 and other_cv is not None
@@ -1002,21 +1023,53 @@ class _FinalSelectionMixin:
             )
         )
 
+    def _add_split_metadata(self, router):
+        splitters = {"search_cv": self.cv}
+        if self.refit and self.final_selection:
+            splitters["finalist_cv"] = self.final_selection_cv
+        mapping = MethodMapping().add(caller="fit", callee="split")
+        if hasattr(self, "fit_transform"):
+            mapping.add(caller="fit_transform", callee="split")
+        for name, cv in splitters.items():
+            if not hasattr(cv, "get_metadata_routing"):
+                continue
+            request = get_routing_for_object(cv)
+            _exclude_canonical_groups(request)
+            router.add(method_mapping=mapping, **{name: request})
+        return router
+
     def _candidate_scoring_and_metadata(self, estimator, *, refit=False):
         scorer = self.scorer_
         params = getattr(self, "_fit_params", {})
         groups = getattr(self, "groups_", None)
-        if not getattr(self, "_route_candidate_groups", True):
+        route_groups = getattr(self, "_route_candidate_groups", True)
+        if not route_groups:
             groups = None
-        if not _routing_enabled() or (groups is None and not (refit and params)):
+        if not _routing_enabled() or (groups is None and not params):
             return scorer, params
-        if groups is not None and self.scoring is None and scorer is not _default_outlier_scorer:
+        split_router = None
+        if route_groups and params:
+            splits = self._add_split_metadata(MetadataRouter(owner=type(self).__name__))
+            if splits.consumes("fit", params):
+                split_router = splits
+        if groups is None and split_router is None and not refit:
+            return scorer, params
+        if (
+            (groups is not None or split_router is not None)
+            and self.scoring is None
+            and scorer is not _default_outlier_scorer
+        ):
             # The default scorer gets its metadata requests from the estimator.
             # A candidate can replace a pipeline step that owns those requests.
             candidate_scorer = check_scoring(estimator, allow_none=True)
             if candidate_scorer is not None:
                 scorer = candidate_scorer
         router = self._fit_metadata_router(estimator, scorer)
+        if split_router is not None:
+            split_router.add(
+                candidate=router, method_mapping=MethodMapping().add(caller="fit", callee="fit")
+            )
+            params = process_routing(split_router, "fit", **params).candidate.fit
         if groups is not None:
             # The search also consumes groups for its own splitters. Forward them
             # to cross_validate only when a candidate or scorer needs them.
@@ -2572,6 +2625,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             # fit passes the aliased groups to both splitters. A concurrent
             # request from cv would also claim the outer splitter's groups.
             router.add(splitter=None, method_mapping=MethodMapping())
+        self._add_split_metadata(router)
         if hasattr(self, "fit_transform"):
             # Candidate CV uses ordinary fit and score. Only the final refit needs
             # metadata requested specifically for the training transformation.
@@ -3653,7 +3707,7 @@ class GAFeatureSelectionCV(
         scorer, _ = self._configured_scorer()
         request = self._group_metadata_request(self.cv)
         router = self._fit_metadata_router(self.estimator, scorer).add_self_request(request)
-        return self._add_predict_routing(router)
+        return self._add_predict_routing(self._add_split_metadata(router))
 
     @property
     def _estimator_type(self):

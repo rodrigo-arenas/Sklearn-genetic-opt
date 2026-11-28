@@ -175,6 +175,8 @@ estimator, scorer, search splitter or active finalist splitter requests group la
 search folds and keeps groups together during finalist validation.
 Use `set_fit_request(groups="inner_groups")` to supply labels to the inner
 splitters while the outer splitter receives its own labels through `groups`.
+Set `groups` aliases on the individual splitters when candidates and finalists
+need different group labels.
 See
 [group labels in nested validation](../guide/understand-cv#group-labels-in-pipelines-and-nested-validation).
 A custom `split(X, y)` method can supply folds for one stage when the

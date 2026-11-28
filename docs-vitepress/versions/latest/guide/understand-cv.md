@@ -138,6 +138,28 @@ finalist splitters receive `inner_groups` and the outer splitter can request
 `groups` separately.
 With a direct call to the search's `fit`, pass `groups` as the named argument.
 
+To group the search and the finalist evaluation differently, configure a
+separate request on each splitter. For example, the search below holds out
+patients when evaluating candidates and sites when comparing finalists.
+`patient_ids` and `site_ids` each contain one label per training row.
+
+```python
+from sklearn import config_context
+from sklearn.model_selection import GroupKFold
+
+with config_context(enable_metadata_routing=True):
+    search.set_params(
+        cv=GroupKFold(3).set_split_request(groups="patients"),
+        final_selection=True,
+        final_selection_cv=GroupKFold(2).set_split_request(groups="sites"),
+    )
+    search.fit(X, y, patients=patient_ids, sites=site_ids)
+```
+
+The same keywords work on a pipeline containing the search. Supply the keyword
+configured on each grouped splitter. A scorer can request the same alias to
+receive the labels for the rows it scores.
+
 A wrapped estimator can also request the group labels. For example, a
 `GridSearchCV` with `cv=GroupKFold(2)` receives the training rows' labels
 for each candidate and finalist fit, then all training labels on refit.

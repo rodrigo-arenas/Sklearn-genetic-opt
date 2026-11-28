@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both searches accept separate metadata requests from the search and finalist
+  splitters. For example, a pipeline can pass patient IDs for candidate folds
+  and site IDs for finalist folds using `GroupKFold.set_split_request`.
+
 - A `GASearchCV` transformer in a pipeline now uses the winning transformer's
   `fit_transform` for training rows. This preserves cross-fitting in
   `TargetEncoder` and prevents a row's label from entering its own training encoding.

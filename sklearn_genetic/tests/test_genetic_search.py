@@ -3444,6 +3444,106 @@ def test_custom_group_aware_cv_preserves_its_training_boundaries(search_type, sp
     assert model.best_score_ == 2
 
 
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_search_and_finalists_can_request_separate_group_aliases(search_type):
+    from sklearn import config_context
+    from sklearn.model_selection import GroupKFold
+
+    rows = np.arange(48)
+    X = np.column_stack([rows, rows + 48, rows + 96])
+    patients = rows // 4
+    visits = rows % 6
+
+    def patient_score(y_true, y_pred, *, groups=None):
+        np.testing.assert_array_equal(groups, patients[y_true])
+        return np.mean(y_true**2)
+
+    with config_context(enable_metadata_routing=True):
+        search = _small_search(
+            search_type,
+            DecisionTreeClassifier(random_state=17),
+            scoring=make_scorer(patient_score).set_score_request(groups="patients"),
+            cv=GroupKFold(3).set_split_request(groups="patients"),
+            final_selection=True,
+            final_selection_top_k=1,
+            final_selection_cv=GroupKFold(2).set_split_request(groups="visits"),
+            **({"param_grid": {"max_depth": Integer(1, 2)}} if search_type is GASearchCV else {}),
+        )
+        make_pipeline(search).fit(X, rows, patients=patients, visits=visits)
+
+    for fold, (_, test) in enumerate(GroupKFold(3).split(X, groups=patients)):
+        np.testing.assert_allclose(
+            search.cv_results_[f"split{fold}_test_score"], np.mean(rows[test] ** 2)
+        )
+    expected = [np.mean(rows[test] ** 2) for _, test in GroupKFold(2).split(X, groups=visits)]
+    np.testing.assert_allclose(
+        search.final_selection_results_["candidates"][0]["cv_scores"], expected
+    )
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("nested", [True, False])
+def test_splitter_metadata_follows_training_rows_in_an_outer_pipeline(search_type, nested):
+    from sklearn import config_context
+    from sklearn.model_selection import GroupKFold, cross_validate
+    from sklearn.utils.metadata_routing import MetadataRouter, MethodMapping, process_routing
+
+    class VisitCV(GroupKFold):
+        def split(self, X, y=None, groups=None, *, visits=None):
+            np.testing.assert_array_equal(visits, y % 6)
+            if nested:
+                np.testing.assert_array_equal(groups, y % 8)
+            yield from super().split(X, y, groups=visits)
+
+    class NestedCV:
+        def __init__(self, splitter):
+            self.splitter = splitter
+
+        def get_metadata_routing(self):
+            return MetadataRouter(owner="NestedCV").add(
+                splitter=self.splitter,
+                method_mapping=MethodMapping().add(caller="split", callee="split"),
+            )
+
+        def split(self, X, y=None, **params):
+            routed = process_routing(self, "split", **params)
+            yield from self.splitter.split(X, y, **routed.splitter.split)
+
+    rows = np.arange(48)
+    X = np.column_stack([rows, 2 * rows, 3 * rows])
+    with config_context(enable_metadata_routing=True):
+        cv = VisitCV(2).set_split_request(visits="visit_ids", groups=nested)
+        search = _small_search(
+            search_type,
+            (
+                StandardScaler()
+                if search_type is GASearchCV
+                else DecisionTreeRegressor(random_state=17)
+            ),
+            scoring=lambda estimator, X, y: float(len(y)),
+            cv=NestedCV(cv) if nested else cv,
+            **(
+                {"param_grid": {"with_std": Categorical([True])}}
+                if search_type is GASearchCV
+                else {}
+            ),
+        )
+        metadata = {"groups": rows // 4, "visit_ids": rows % 6}
+        if nested:
+            search.set_fit_request(groups="inner_groups")
+            metadata["inner_groups"] = rows % 8
+        result = cross_validate(
+            make_pipeline(search, DecisionTreeRegressor(random_state=17)),
+            X,
+            rows,
+            cv=GroupKFold(3),
+            params=metadata,
+            scoring="neg_mean_absolute_error",
+            error_score="raise",
+        )
+    assert np.isfinite(result["test_score"]).all()
+
+
 def test_replaced_pipeline_step_uses_native_default_score_requests():
     from sklearn import config_context
     from sklearn.model_selection import GroupKFold
