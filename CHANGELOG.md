@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection preserves distinct string categories such as `"01"` and
+  `"1"` for `FeatureUnion` and `ColumnTransformer` branches. A `FeatureUnion`
+  can also combine imputed values and missing-value indicators in each fold.
+
 - `GAFeatureSelectionCV` can use clusterers and transformers to evaluate feature
   subsets, including without labels. Supply a scorer for a transformer that
   lacks a native score. The selector returns the original selected columns.

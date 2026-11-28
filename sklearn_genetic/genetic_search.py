@@ -25,7 +25,8 @@ from sklearn.model_selection import (
     cross_validate,
 )
 from sklearn.base import is_classifier, BaseEstimator, MetaEstimatorMixin
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
+from sklearn.preprocessing import FunctionTransformer
 
 try:
     from sklearn.base import is_outlier_detector
@@ -271,6 +272,71 @@ def _check_feature_selection_input(estimator):
         )
 
 
+def _feature_step_allows_nan(estimator, *, in_union=False):
+    first = _feature_pipeline_step(estimator)
+    if isinstance(first, str):
+        return first in ("drop", "passthrough")
+    if first is None or type(first) is ColumnTransformer:
+        return True
+    if type(first) is FeatureUnion:
+        # Each active branch receives the same feature matrix.
+        return all(
+            _feature_step_allows_nan(branch, in_union=True) for _, branch in first.transformer_list
+        )
+    if (
+        in_union
+        and type(first) is FunctionTransformer
+        and first.func is None
+        and not first.validate
+    ):
+        return True
+    return _allows_nan(first)
+
+
+def _has_parallel_preprocessing(estimator):
+    return type(_feature_pipeline_step(estimator)) in (ColumnTransformer, FeatureUnion)
+
+
+def _mixed_nullable_frame(X):
+    if not isinstance(X, pd.DataFrame):
+        return False
+    dtypes = X.dtypes
+    return any(getattr(dtype, "na_value", None) is pd.NA for dtype in dtypes) and not all(
+        pd.api.types.is_numeric_dtype(dtype) for dtype in dtypes
+    )
+
+
+def _nullable_frame_values(frame):
+    values = frame.to_numpy(dtype=object, copy=True)
+    for col, (_, series) in enumerate(frame.items()):
+        if getattr(series.dtype, "na_value", None) is pd.NA:
+            values[series.isna().to_numpy(), col] = np.nan
+    return values
+
+
+def _parallel_input(X):
+    if _mixed_nullable_frame(X):
+        # Keep names for schema checks without pandas promoting all columns to float.
+        return pd.DataFrame(
+            _nullable_frame_values(X), index=X.index, columns=X.columns, dtype=object
+        )
+    if isinstance(X, (list, tuple)):
+        array = np.asarray(X)
+        if array.dtype.kind in ("U", "S"):
+            # Rebuild from the input cells to keep numbers next to strings.
+            return np.asarray(X, dtype=object)
+        return array
+    return X
+
+
+def _check_object_infinity(X):
+    # sklearn checks infinity in numeric arrays but skips it for object arrays.
+    # Object columns can also contain the literal category "inf".
+    if isinstance(X, np.ndarray) and X.dtype.kind == "O" and not get_config()["assume_finite"]:
+        if pd.Series(X.ravel(order="K"), dtype=object, copy=False).isin([np.inf, -np.inf]).any():
+            raise ValueError("Input X contains infinity.")
+
+
 def _feature_input_checks(estimator):
     if validate_data is None:
         tags = _safe_tags(estimator)
@@ -281,7 +347,13 @@ def _feature_input_checks(estimator):
         preserve_dtype = inputs.categorical or inputs.string
         allow_nan = inputs.allow_nan
     return {
-        "dtype": None if preserve_dtype else "numeric",
+        # A numeric branch may accept strings such as "01", while a parallel
+        # encoder needs to distinguish that category from "1".
+        "dtype": (
+            None
+            if preserve_dtype or _has_parallel_preprocessing(estimator.estimator)
+            else "numeric"
+        ),
         _FINITE_CHECK: "allow-nan" if allow_nan else True,
     }
 
@@ -3720,6 +3792,9 @@ class GAFeatureSelectionCV(
         if preserve_frame:
             _check_feature_dataframe(X)
         _check_feature_names(self, X, reset=True)
+        parallel_input = not preserve_frame and _has_parallel_preprocessing(self.estimator)
+        if parallel_input:
+            X = _parallel_input(X)
         # Keep compressed inputs in place; other sparse formats need column slicing.
         sparse_formats = ("csc", "csr")
         if y is None:
@@ -3756,6 +3831,9 @@ class GAFeatureSelectionCV(
                 # Let the wrapped detector decide whether non-finite values are valid.
                 checks[_FINITE_CHECK] = False
             self.X_ = check_array(X, accept_sparse=sparse_formats, **checks)
+
+        if parallel_input and (y is not None or not _is_outlier_detector(self.estimator)):
+            _check_object_infinity(self.X_)
 
         self.n_features = self.X_.shape[1]
 
@@ -3904,9 +3982,7 @@ class GAFeatureSelectionCV(
             first = _feature_pipeline_step(self.estimator)
             if first is not None:
                 inputs = _safe_tags(first)
-                tags["allow_nan"] = (
-                    tags["allow_nan"] or inputs["allow_nan"] or type(first) is ColumnTransformer
-                )
+                tags["allow_nan"] = tags["allow_nan"] or _feature_step_allows_nan(first)
                 input_types = inputs["X_types"]
                 if "2darray" in input_types:
                     text_types = [kind for kind in ("categorical", "string") if kind in input_types]
@@ -3966,8 +4042,8 @@ class GAFeatureSelectionCV(
         # The first pipeline step receives the selected raw values and can
         # impute them before they reach a downstream estimator.
         # A ColumnTransformer validates values in the branches that receive them.
-        tags.input_tags.allow_nan = (
-            wrapped.input_tags.allow_nan or inputs.allow_nan or type(first) is ColumnTransformer
+        tags.input_tags.allow_nan = wrapped.input_tags.allow_nan or (
+            first is not None and _feature_step_allows_nan(first)
         )
         tags.input_tags.sparse = wrapped.input_tags.sparse and not self.preserve_dataframe
         tags.input_tags.categorical = inputs.two_d_array and inputs.categorical
@@ -4056,22 +4132,13 @@ class GAFeatureSelectionCV(
         )
         if (
             getattr(self, "_preserved_dataframe_", False)
-            and isinstance(X, pd.DataFrame)
             and not named_frame
+            and _mixed_nullable_frame(X)
         ):
-            dtypes = X.dtypes
-            if any(getattr(dtype, "na_value", None) is pd.NA for dtype in dtypes) and not all(
-                pd.api.types.is_numeric_dtype(dtype) for dtype in dtypes
-            ):
-                # Coercing a mixed frame before selecting can cast category
-                # labels to float or lose precision in nullable integer IDs.
-                selected = self._transform_dataframe(X)
-                values = selected.to_numpy(dtype=object, copy=True)
-                for col, (_, series) in enumerate(selected.items()):
-                    if getattr(series.dtype, "na_value", None) is pd.NA:
-                        values[series.isna().to_numpy(), col] = np.nan
-                return values
-        column_transformer = type(_feature_pipeline_step(self.estimator)) is ColumnTransformer
+            return _nullable_frame_values(self._transform_dataframe(X))
+        composite = _has_parallel_preprocessing(self.estimator)
+        if composite and not named_frame:
+            X = _parallel_input(X)
         if (
             type(X) in (csc_matrix, csc_array)
             and X.nnz >= _CSC_TRANSFORM_MIN_ENTRIES
@@ -4084,13 +4151,14 @@ class GAFeatureSelectionCV(
                 and 2 * np.count_nonzero(support) <= support.size
             ):
                 # Validate all columns and convert only the selected CSC slice to CSR.
-                finite = "allow-nan" if column_transformer else not _allows_nan(self)
+                allow_nan = _allows_nan(self)
+                finite = "allow-nan" if composite and allow_nan else not allow_nan
                 reduced = self._transform_validated(X, "csc", finite)
                 return reduced.tocsr() if issparse(reduced) else reduced
 
-        if column_transformer and not named_frame and _allows_nan(self):
+        if composite and not named_frame:
             # SelectorMixin disables every finite check when allow_nan is True.
-            return self._transform_validated(X, "csr", "allow-nan")
+            return self._transform_validated(X, "csr", "allow-nan" if _allows_nan(self) else True)
         return _SELECTOR_TRANSFORM(self, X)
 
     def inverse_transform(self, X):
@@ -4156,6 +4224,8 @@ class GAFeatureSelectionCV(
             )
         if getattr(self, "_preserved_dataframe_", False):
             return self._transform_dataframe(X)
+        if _has_parallel_preprocessing(self.estimator):
+            X = _parallel_input(X)
         # Keep compressed inputs in their existing format for the wrapped estimator.
         finite = "allow-nan" if _allows_nan(self) else True
         return self._transform_validated(X, ("csr", "csc"), finite)
@@ -4171,6 +4241,8 @@ class GAFeatureSelectionCV(
             X = self._validate_data(X, **options)
         else:
             X = validate_data(self, X, **options)
+        if finite and _has_parallel_preprocessing(self.estimator):
+            _check_object_infinity(X)
         return self._transform(X)
 
     @available_if(_search_estimator_has("decision_function"))

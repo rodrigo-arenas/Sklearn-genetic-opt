@@ -944,6 +944,145 @@ def test_feature_selection_keeps_nan_validation_inside_the_pipeline():
         selector.fit(sparse.csc_matrix(X), y)
 
 
+@pytest.mark.parametrize("as_sparse", [False, True])
+def test_feature_union_combines_imputation_and_missing_indicators_inside_folds(as_sparse):
+    from sklearn.impute import MissingIndicator, SimpleImputer
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import FeatureUnion
+
+    X, y = load_diabetes(return_X_y=True)
+    X, y = X[:90], y[:90]
+    X[::6, ::2] = np.nan
+    X[1::5, 1::2] = np.nan
+    if as_sparse:
+        X = sparse.csr_matrix(X)
+    union = FeatureUnion(
+        [
+            (
+                "values",
+                make_pipeline(SimpleImputer(strategy="median"), StandardScaler(with_mean=False)),
+            ),
+            ("missing", MissingIndicator(features="all")),
+            ("unused", "drop"),
+        ]
+    )
+    estimator = make_pipeline(union, Ridge())
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[:-12], y[:-12])
+    for row, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(estimator, X[:-12, mask], y[:-12], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][row] for k in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    reference = clone(estimator).fit(X[:-12, mask], y[:-12])
+    np.testing.assert_allclose(selector.predict(X[-12:]), reference.predict(X[-12:, mask]))
+
+
+def test_feature_union_can_keep_raw_missing_values_in_an_identity_branch():
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import make_union
+    from sklearn.preprocessing import FunctionTransformer
+
+    X, y = load_iris(return_X_y=True)
+    X[::6] = np.nan
+    estimator = make_pipeline(
+        make_union(FunctionTransformer(), SimpleImputer()), DecisionTreeClassifier(random_state=17)
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X, y)
+    mask = selector.get_support()
+    expected = cross_val_score(estimator, X[:, mask], y, cv=2, error_score="raise")
+    assert selector.best_score_ == pytest.approx(expected.mean())
+    finite = np.isfinite(X).all(axis=1)
+    strict = clone(selector).set_params(estimator__featureunion__functiontransformer__validate=True)
+    strict.fit(X[finite], y[finite])
+    with pytest.raises(ValueError, match="Input X contains NaN"):
+        strict.transform(X)
+
+
+def test_parallel_feature_selection_rejects_numeric_infinity_in_object_inputs():
+    from sklearn.compose import make_column_transformer
+    from sklearn.preprocessing import FunctionTransformer
+
+    X, y = load_iris(return_X_y=True)
+    X = X.astype(object)
+    estimator = make_pipeline(
+        make_column_transformer((FunctionTransformer(), [0])), DummyClassifier()
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    X[0, -1] = "inf"
+    selector.fit(X, y)
+    X[0, -1] = np.inf
+    with pytest.raises(ValueError, match="infinity"):
+        selector.transform(X)
+    with pytest.raises(ValueError, match="infinity"):
+        selector.fit(X, y)
+
+
+@pytest.mark.parametrize("parallel", ["union", "columns"])
+@pytest.mark.parametrize("layout", ["array", "list", "nullable_frame"])
+def test_parallel_encoders_keep_distinct_numeric_looking_categories(parallel, layout):
+    from sklearn.compose import make_column_transformer
+    from sklearn.pipeline import make_union
+
+    frame = pd.DataFrame(
+        {
+            "code": pd.Categorical(["01", "01", "1", "1"] * 16),
+            "visits": pd.array([1, 2, 1, 2] * 16, dtype="Int64"),
+        }
+    )
+    raw = frame.to_numpy(dtype=object)
+    X = {"array": raw, "list": raw.tolist(), "nullable_frame": frame}[layout]
+    y = np.tile([0, 1, 1, 0], 16)
+    encoder = OneHotEncoder(sparse_output=False)
+    if parallel == "columns":
+        prep = make_column_transformer((encoder, [0]), remainder=StandardScaler())
+    else:
+        prep = make_union(encoder, StandardScaler())
+    classifier = make_pipeline(prep, DecisionTreeClassifier(random_state=17))
+    selector = GAFeatureSelectionCV(
+        classifier,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[:-8], y[:-8])
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(classifier, raw[:-8, mask], y[:-8], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(selector.predict(X[-8:]), y[-8:])
+    np.testing.assert_array_equal(selector.transform(X[-8:]), raw[-8:, selector.get_support()])
+
+
 @pytest.mark.parametrize("container", [sparse.csc_matrix, sparse.csc_array])
 @pytest.mark.parametrize("custom_transform", [False, True])
 def test_transform_csc_converts_only_selected_columns(container, custom_transform, monkeypatch):

@@ -230,6 +230,10 @@ branches handle missing values in the columns selected for each fold. For
 example, one branch can use `SimpleImputer` on nullable numeric columns while
 another applies `PCA` to complete measurements. If a branch receives values it
 cannot handle, candidate evaluation follows `error_score`.
+With a `FeatureUnion`, all active branches receive the same selected columns.
+For example, `make_union(SimpleImputer(), MissingIndicator(features="all"))`
+supplies imputed values and missingness indicators to the estimator. The
+selector accepts missing values when each branch can receive them.
 See the [sparse example with imputation](../tutorials/sparse-feature-selection#impute-missing-values-inside-feature-selection).
 Supervised targets must contain valid values.
 `inverse_transform` preserves these values in the selected columns and
@@ -251,7 +255,12 @@ preprocessing must adapt to the columns in each mask. A fixed list of
 required names can fail if a candidate drops one of those columns. See the
 [dtype-based preprocessing example](../examples/categorical-feature-selection#route-columns-by-dtype).
 
-With this setting, a pipeline such as `make_pipeline(selector, OneHotEncoder())`
+For positional preprocessing, `ColumnTransformer` and `FeatureUnion` can also
+receive an array of selected values. A categorical code such as `"01"` reaches
+an encoder as a string, so a parallel numeric conversion cannot merge it
+with `"1"` before the encoder fits.
+
+With `preserve_dataframe=True`, a pipeline such as `make_pipeline(selector, OneHotEncoder())`
 can consume mixed categorical and nullable pandas columns with the default
 NumPy output. When a dtype uses `pd.NA` and the frame includes nonnumeric
 columns, the selector returns an object array. Missing values in nullable
