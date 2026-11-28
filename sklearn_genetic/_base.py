@@ -3,7 +3,7 @@ import pickle
 from contextlib import contextmanager, nullcontext
 from copy import copy
 from dataclasses import fields
-from functools import cached_property, wraps
+from functools import wraps
 from numbers import Integral
 from time import perf_counter
 
@@ -157,7 +157,57 @@ def _with_sklearn_fit_callbacks(method):
     return fit
 
 
+class _RuntimeAttribute:
+    """Keep a historical name writable while storing fit results separately from parameters."""
+
+    def __init__(self, storage):
+        self.storage = storage
+
+    def __set_name__(self, owner, name):
+        self.name = name
+        owner._runtime_attributes = {
+            **getattr(owner, "_runtime_attributes", {}),
+            name: self.storage,
+        }
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        state = vars(instance)
+        if self.storage in state:
+            return state[self.storage]
+        initial = state.get("_initial_evolution")
+        if initial is not None:
+            if self.name == "fitness_cache":
+                return initial.setdefault("fitness_cache", {})
+            if self.name in initial:
+                if self.name in ("crossover_adapter", "mutation_adapter"):
+                    initial[self.name] = check_adapter(initial[self.name])
+                return initial[self.name]
+        raise AttributeError(self.name)
+
+    def __set__(self, instance, value):
+        vars(instance)[self.storage] = value
+
+    def __delete__(self, instance):
+        if self.storage not in vars(instance):
+            raise AttributeError(self.name)
+        del vars(instance)[self.storage]
+
+
 class GeneticEstimatorMixin(CallbackSupportMixin):
+    crossover_adapter = _RuntimeAttribute("_crossover_adapter")
+    mutation_adapter = _RuntimeAttribute("_mutation_adapter")
+    fitness_cache = _RuntimeAttribute("_fitness_cache")
+    criteria_sign = _RuntimeAttribute("_criteria_sign")
+    callbacks = _RuntimeAttribute("_callbacks")
+    toolbox = _RuntimeAttribute("_toolbox")
+    refit_metric = _RuntimeAttribute("refit_metric_")
+    metrics_list = _RuntimeAttribute("metrics_list_")
+    history = _RuntimeAttribute("history_")
+    logbook = _RuntimeAttribute("logbook_")
+    hof = _RuntimeAttribute("hof_")
+
     # ``hof`` is a DEAP HallOfFame but is part of the public, user-facing
     # result surface, so it is deliberately NOT excluded: it is plain
     # picklable data and ``test_estimator_serialization`` asserts on it.
@@ -296,33 +346,18 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             crossover_adapter=self.crossover_probability, mutation_adapter=self.mutation_probability
         )
 
-    @cached_property
-    def crossover_adapter(self):
-        return check_adapter(self._initial_evolution["crossover_adapter"])
-
-    @cached_property
-    def mutation_adapter(self):
-        return check_adapter(self._initial_evolution["mutation_adapter"])
-
-    @cached_property
-    def fitness_cache(self):
-        return {}
-
-    @cached_property
-    def criteria_sign(self):
-        return self._initial_evolution["criteria_sign"]
-
     def _configure_adapters(self):
         self.crossover_adapter = check_adapter(self.crossover_probability)
         self.mutation_adapter = check_adapter(self.mutation_probability)
 
     def __getstate__(self):
         """Exclude unpicklable DEAP internals from the serialized state."""
-        state = {
-            key: value
-            for key, value in self.__dict__.items()
-            if key not in self._volatile_pickle_attrs
-        }
+        state = vars(self).copy()
+        for name, storage in self._runtime_attributes.items():
+            if storage in state:
+                state[name] = state.pop(storage)
+        for name in self._volatile_pickle_attrs:
+            state.pop(name, None)
         initial = state.pop("_initial_evolution", None)
         if initial is not None:
             # Preserve the on-disk representation without changing the live estimator.
@@ -353,11 +388,16 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             "_explicit_finalist_cv",
             "_sklearn_output_config",
         }:
-            self.__dict__.pop(key, None)
+            self.__dict__.pop(self._runtime_attributes.get(key, key), None)
         self.optimizer_backend = "deap"
         self.objective_metric = None
         self.ensemble_sample_weight = False
-        self.__dict__.update(state)
+        self._update_saved_attributes(state)
+
+    def _update_saved_attributes(self, state):
+        vars(self).update(
+            (self._runtime_attributes.get(name, name), value) for name, value in state.items()
+        )
 
     def _clear_fit_details(self):
         for name in (
@@ -379,6 +419,7 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             "_uses_estimator_score",
             "multimetric_",
             "refit_metric",
+            "metrics_list",
             "n_splits_",
             "logbook",
             "hof",
@@ -396,7 +437,7 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             "best_score_",
             "final_selection_results_",
         ):
-            self.__dict__.pop(name, None)
+            self.__dict__.pop(self._runtime_attributes.get(name, name), None)
 
     def _serializable_state(self):
         """Backward-compatible accessor for save/load internals."""
@@ -478,7 +519,7 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
         try:
             if isinstance(checkpoint_data, dict) and "estimator_state" in checkpoint_data:
                 state = checkpoint_data["estimator_state"]
-                if "_candidate_rows" not in state:
+                if "_candidate_rows" not in state and checkpoint_data["logbook"] is not None:
                     state = {**state, "logbook": checkpoint_data["logbook"]}
             else:
                 # Raw instance written with ``pickle.dump(self, f)``; its DEAP
@@ -586,13 +627,13 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
 
     def __getattr__(self, name):
         # Historical result objects are materialized only when explicitly requested.
-        if name == "logbook" and "_candidate_rows" in vars(self):
+        if name in ("logbook", "logbook_") and "_candidate_rows" in vars(self):
             from ._deap_backend import legacy_logbook
 
             self.logbook = legacy_logbook(self._candidate_rows)
             self._candidate_rows = self.logbook.chapters["parameters"]
             return self.logbook
-        if name == "hof" and "_feature_elites" in vars(self):
+        if name in ("hof", "hof_") and "_feature_elites" in vars(self):
             from ._deap_backend import legacy_feature_archive
 
             self.hof = legacy_feature_archive(*self._feature_elites)

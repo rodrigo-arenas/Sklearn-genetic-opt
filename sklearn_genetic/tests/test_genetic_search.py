@@ -85,6 +85,15 @@ def test_unfitted_searches_follow_sklearn_constructor_attribute_contract(search_
     check_no_attributes_set_in_init(search_type.__name__, search)
 
 
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_fitted_searches_follow_sklearn_runtime_attribute_contract(search_type):
+    from sklearn.utils.estimator_checks import check_dont_overwrite_parameters
+
+    params = {"param_grid": {"max_depth": Integer(1, 3)}} if search_type is GASearchCV else {}
+    search = _small_search(search_type, DecisionTreeClassifier(random_state=17), cv=2, **params)
+    check_dont_overwrite_parameters(search_type.__name__, search)
+
+
 class _FitEvents:
     def __init__(self):
         self.events = []

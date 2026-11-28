@@ -7,6 +7,11 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Both estimators expose generation history, candidate records and scoring
+  metadata as fitted attributes (`history_`, `logbook_`, `hof_`, `metrics_list_`
+  and `refit_metric_`). Existing callbacks can use the same results through
+  their historical names.
+
 - Both search estimators now pass the scikit-learn constructor attribute check.
   Unfitted clones defer their fitness cache and constant schedules until use.
 

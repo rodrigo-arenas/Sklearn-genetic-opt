@@ -66,7 +66,8 @@ def candidate_records(estimator):
 
 
 def record_candidate(estimator, parameters):
-    if "_candidate_rows" in vars(estimator) and "logbook" not in vars(estimator):
+    state = vars(estimator)
+    if "_candidate_rows" in state and "logbook_" not in state and "logbook" not in state:
         rows = estimator._candidate_rows
         index = len(rows)
         record = {"index": index, **parameters}

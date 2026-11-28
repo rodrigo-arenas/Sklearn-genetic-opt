@@ -545,7 +545,7 @@ def run_optimizer(estimator, optimize, checkpoint, context):
     from .genetic_search import _uses_native_feature_evaluation
 
     for name in ("toolbox", "_stats", "_pop", "_hof", "logbook", "hof", "_feature_elites"):
-        vars(estimator).pop(name, None)
+        vars(estimator).pop(estimator._runtime_attributes.get(name, name), None)
     estimator._candidate_rows = []
     checkpointing = any(isinstance(c, ModelCheckpoint) for c in estimator.callbacks)
     resumable = callable(resume_method(optimize))

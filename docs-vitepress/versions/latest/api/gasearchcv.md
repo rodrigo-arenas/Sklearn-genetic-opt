@@ -108,8 +108,11 @@ order.
 | `refit_time_` | Elapsed seconds of the successful full-data refit |
 | `refit_failure_time_` | [Elapsed seconds of the full-data refit phase when it raises](./optimizer-backends#fit-time-by-phase) |
 | `cv_results_` | Dict with per-candidate results, compatible with `pd.DataFrame` |
-| `history` | Dictionary of lists aligned by generation. Pair `cross_validate_calls` with `fitness_best_observed` for the best finite score evaluated so far (including discarded candidates), or `fitness_best` for the best archived score. |
-| `logbook` | Compatibility view of per-candidate records, materialized on access for shared-runtime engines, in `logbook.chapters["parameters"]` |
+| `history_`, `history` | Dictionary of lists aligned by generation. Pair `cross_validate_calls` with `fitness_best_observed` for the best finite score evaluated so far (including discarded candidates), or `fitness_best` for the best archived score. |
+| `logbook_`, `logbook` | Compatibility view of per-candidate records, materialized on access for shared-runtime engines, in `logbook.chapters["parameters"]` |
+| `hof_`, `hof` | Hall of fame containing the retained candidates from this fit. |
+| `metrics_list_` | Names of the scoring metrics evaluated during the search. |
+| `refit_metric_` | Metric used to rank candidates for the configured objective. |
 | `fit_stats_` | Dict with evaluation counters (cache hits, skipped candidates, etc.) |
 | `fit_counts_` | [Fresh fits and reused finalist folds by phase](./optimizer-backends#fit-work-by-phase) in the most recent call to `fit` |
 | `search_space_exhausted_` | Whether the engine detected full coverage of a finite space with caching enabled. See [backend stopping rules](./optimizer-backends). |

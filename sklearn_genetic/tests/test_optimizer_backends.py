@@ -953,14 +953,19 @@ def test_plugin_switch_clone_and_legacy_result_views(kind, tmp_path):
     model = clone(search(kind, optimizer_backend=_initial_population_only, keep_top_k=3))
     model.fit(X, y)
     first = model.cv_results_["mean_test_score"]
-    assert model.history["gen"] == [0]
+    assert model.history_ is model.history
+    assert model.history_["gen"] == [0]
+    assert model.refit_metric_ == model.refit_metric == "score"
+    assert model.metrics_list_ == [model.refit_metric_]
     assert len(first) == 6
-    assert "logbook" not in vars(model)
+    assert "logbook_" not in vars(model)
     model.set_params(keep_top_k=1)
     if kind == "features":
-        assert model.hof.maxsize == 3
+        assert model.hof_ is model.hof
+        assert model.hof_.maxsize == 3
         model.hof.clear()
-    book = model.logbook
+    book = model.logbook_
+    assert book is model.logbook
     model.evaluate(list(model._hof[0]))
     assert book.chapters["parameters"] is model._candidate_rows
     assert len(book) == len(model._candidate_rows) == 7
@@ -970,7 +975,7 @@ def test_plugin_switch_clone_and_legacy_result_views(kind, tmp_path):
     model.save(path)
     restored = search(kind)
     restored.load(path)
-    assert restored.logbook.header == ["marker"]
+    assert restored.logbook_.header == ["marker"]
     assert restored.logbook[-1] == {"marker": 9}
     if kind == "features":
         assert len(restored.hof) == 0
@@ -1266,7 +1271,7 @@ def test_callbacks_share_generation_events(kind, engine, tmp_path):
     )
     assert events == ["start", 0, 1, "end"]
     assert len(load(path)) == model.fit_stats_["evaluated_candidates"] == 12
-    assert "logbook" not in vars(model)
+    assert "logbook_" not in vars(model)
 
 
 @pytest.mark.parametrize("kind", ["parameters", "features"])

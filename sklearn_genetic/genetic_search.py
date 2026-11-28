@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from contextlib import ExitStack, contextmanager
 from copy import copy, deepcopy
-from functools import cached_property, wraps
+from functools import wraps
 import inspect
 from itertools import chain
 from math import isnan
@@ -154,6 +154,7 @@ from .parameters import Criteria
 from .space import Categorical, Continuous, Integer, Space
 from ._base import (
     GeneticEstimatorMixin,
+    _RuntimeAttribute,
     _with_sklearn_fit_callbacks,
     generation_history,
     reset_adapters as _reset_adapters,
@@ -994,7 +995,7 @@ def _restore_legacy_checkpoint(estimator, checkpoint):
     state = checkpoint["estimator_state"]
     if state.get("ensemble_sample_weight", False) != estimator.ensemble_sample_weight:
         raise ValueError("Checkpoint uses a different ensemble_sample_weight setting")
-    estimator.__dict__.update(state)
+    estimator._update_saved_attributes(state)
     if "final_selection_cv" in state:
         estimator._explicit_finalist_cv = state["final_selection_cv"]
     if runtime.get("fitness_cache") is not None:
@@ -2771,9 +2772,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         parallel/serial batch counts.
     """
 
-    @cached_property
-    def space(self):
-        return self._initial_evolution["space"]
+    space = _RuntimeAttribute("_space")
 
     def __init__(
         self,
@@ -3935,6 +3934,9 @@ class GAFeatureSelectionCV(
 
     # Older fitted instances do not store this constructor parameter.
     preserve_dataframe = False
+
+    n_features = _RuntimeAttribute("_n_features")
+    features_proportion = _RuntimeAttribute("_features_proportion")
 
     def __init__(
         self,
