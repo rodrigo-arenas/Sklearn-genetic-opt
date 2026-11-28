@@ -96,6 +96,7 @@ order.
 | `best_params_` | Parameters from the selected candidate row |
 | `best_score_` | Mean CV objective score for the selected candidate. Uses the finalist score when finalist validation runs and retains extended NumPy precision when available. Not set with callable refit; use the objective column of the row at `best_index_`. |
 | `best_estimator_` | Estimator fitted with `best_params_` on the full training data after a successful refit |
+| `feature_names_in_` | Input column names in training order, available when the refitted estimator records them. For a pipeline, these are the names before preprocessing. |
 | `search_time_` | [Elapsed search seconds until the optimizer returned or raised](./optimizer-backends#fit-time-by-phase) |
 | `search_interrupted_` | Whether the optimizer raised and its [recorded search work](./optimizer-backends#fit-work-by-phase) is a lower bound |
 | `refit_time_` | Elapsed seconds of the successful full-data refit |

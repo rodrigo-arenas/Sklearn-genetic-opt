@@ -5,6 +5,11 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+### Scikit-learn compatibility
+
+- `GASearchCV.feature_names_in_` exposes the original training column names
+  when the refitted estimator or pipeline records them.
+
 ## 0.17.0
 
 ### Feature selection

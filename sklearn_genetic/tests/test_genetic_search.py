@@ -3020,6 +3020,37 @@ def test_gasearch_unsupported_fit_param_raises_clearly():
     assert not hasattr(evolved_estimator, "logbook")
 
 
+def test_gasearch_pipeline_feature_names_follow_the_refitted_estimator():
+    frame = pd.DataFrame(X_train[:48, :2], columns=["right", "left"])
+    target = y_train[:48]
+    pipeline = make_pipeline(StandardScaler(), DecisionTreeRegressor(random_state=0))
+    search = GASearchCV(
+        pipeline,
+        param_grid={"decisiontreeregressor__max_depth": Integer(1, 2)},
+        cv=2,
+        population_size=2,
+        generations=0,
+        n_jobs=1,
+        random_state=0,
+        verbose=False,
+    )
+
+    search.fit(frame, target)
+    np.testing.assert_array_equal(search.feature_names_in_, frame.columns)
+    search.fit(frame.to_numpy(), target)
+    assert not hasattr(search, "feature_names_in_")
+    search.set_params(estimator__standardscaler="passthrough").fit(frame, target)
+    assert not hasattr(search.best_estimator_, "feature_names_in_")
+    assert not hasattr(search, "feature_names_in_")
+    search.set_params(
+        estimator=DecisionTreeRegressor(random_state=0), param_grid={"max_depth": Integer(1, 2)}
+    )
+    search.fit(frame, target)
+    np.testing.assert_array_equal(search.feature_names_in_, frame.columns)
+    search.set_params(refit=False).fit(frame, target)
+    assert not hasattr(search, "feature_names_in_")
+
+
 def test_gasearch_pipeline_routed_fit_param_is_not_falsely_rejected():
     """#364: a Pipeline forwards ``step__param``; the up-front check must not
     reject it, since Pipeline.fit takes ``**params`` and validates at fit time."""

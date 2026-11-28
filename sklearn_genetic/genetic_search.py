@@ -2358,6 +2358,11 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
         return self
 
+    @property
+    def feature_names_in_(self):
+        """Names of the input features recorded by the refitted estimator."""
+        return self.best_estimator_.feature_names_in_
+
     def get_metadata_routing(self):
         """Expose explicit fit requests alongside scikit-learn's CV routing."""
         request = self._get_metadata_request()
