@@ -206,6 +206,11 @@ regression targets, use a base regressor that accepts the target matrix, such
 as a decision tree, with the default `oob_score=False`. The selector passes
 all target columns to each training fold and to the final refit.
 
+With `AdaBoostRegressor`, a base pipeline can encode categorical columns on
+each round's training rows. For example, `OneHotEncoder` can distinguish
+the codes `"01"` and `"1"`. AdaBoost requires finite input before it fits
+its base pipeline. To impute missing values, put the imputer before AdaBoost.
+
 A `StackingClassifier` can receive a dense binary target matrix with one
 column per label. Choose base classifiers and a final classifier that accept
 multilabel targets, such as decision trees. The selector preserves the label

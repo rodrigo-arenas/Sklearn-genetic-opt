@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection preserves category values for `AdaBoostRegressor` with
+  a categorical encoder in its base pipeline, including a base regressor chosen
+  by a nested grid search.
+
 - Feature selection projects validation metadata for pipelines inside grid,
   randomized and genetic searches, including a tuned `transform_input`.
 

@@ -19,6 +19,7 @@ from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import (
+    AdaBoostRegressor,
     BaggingClassifier,
     BaggingRegressor,
     StackingClassifier,
@@ -479,6 +480,12 @@ def _candidate_feature_support(estimator, grid, supports):
         return matched or (passthrough and supports(None))
     if type(estimator) in _FEATURE_ENSEMBLES:
         return _ensemble_candidate_support(estimator, grid, supports)
+    if type(estimator) is AdaBoostRegressor and supports not in (
+        _feature_step_allows_nan,
+        _preprocesses_before_boosting,
+    ):
+        # AdaBoost checks finite values before it resamples rows for the base regressor.
+        return _component_support("estimator", estimator.estimator, grid, supports)
     parameter = _raw_estimator_parameter(estimator)
     if parameter is not None:
         default = getattr(estimator, parameter)
@@ -575,6 +582,10 @@ def _concatenates_stack_predictions(estimator):
 
 def _has_parallel_preprocessing(estimator, *, ensemble_member=False):
     first = _feature_pipeline_step(estimator)
+    if type(first) is AdaBoostRegressor:
+        return hasattr(first.estimator, "fit") and _has_parallel_preprocessing(
+            first.estimator, ensemble_member=True
+        )
     if type(first) in _FEATURE_ENSEMBLES:
         members = _ensemble_members(first)
         # A stacking final estimator normally sees only out-of-fold predictions.
@@ -588,7 +599,10 @@ def _has_parallel_preprocessing(estimator, *, ensemble_member=False):
             first, lambda model: _has_parallel_preprocessing(model, ensemble_member=True)
         )
     return type(first) in (ColumnTransformer, FeatureUnion) or (
-        ensemble_member and first is not None and _feature_input_capabilities(first)[0]
+        ensemble_member
+        and first is not None
+        and (validate_data is None or hasattr(first, "__sklearn_tags__"))
+        and _feature_input_capabilities(first)[0]
     )
 
 
@@ -840,6 +854,13 @@ def _check_object_infinity(X):
             raise ValueError("Input X contains infinity.")
 
 
+def _preprocesses_before_boosting(estimator):
+    first = _feature_pipeline_step(estimator)
+    if type(first) in _FEATURE_SEARCHES:
+        return _search_feature_support(first, _preprocesses_before_boosting)
+    return type(first) is not AdaBoostRegressor
+
+
 class _SelectionInput(NamedTuple):
     """How a fitted feature mask validates and projects new rows."""
 
@@ -847,17 +868,29 @@ class _SelectionInput(NamedTuple):
     allow_nan: bool
     parallel: bool
     stack_passthrough: bool
+    native_array = False
 
     @classmethod
     def from_selector(cls, selector):
         categories, allow_nan = _feature_input_capabilities(selector)
         parallel = _has_parallel_preprocessing(selector.estimator)
-        return cls(
+        policy = (
+            _BoostingSelectionInput
+            if parallel and not _preprocesses_before_boosting(selector.estimator)
+            else cls
+        )
+        return policy(
             raw=categories or parallel,
             allow_nan=allow_nan,
             parallel=parallel,
             stack_passthrough=_concatenates_stack_predictions(selector.estimator),
         )
+
+
+class _BoostingSelectionInput(_SelectionInput):
+    # Other selectors retain the four-field representation hashed in saved checkpoints.
+    __slots__ = ()
+    native_array = True
 
 
 def _check_feature_dataframe(X):
@@ -4483,7 +4516,7 @@ class GAFeatureSelectionCV(
             if numeric is not None:
                 X = numeric
                 checks["dtype"] = None
-            elif input_format.raw:
+            elif input_format.raw and not input_format.native_array:
                 X = _raw_feature_input(
                     X,
                     finite=checks[_FINITE_CHECK],
@@ -4847,9 +4880,11 @@ class GAFeatureSelectionCV(
         if state.pop("_recovered_selection_input", False):
             # A nested selector contributes its saved state to the outer checkpoint's
             # fingerprint. Preserve the legacy representation while it is recoverable.
-            if "best_estimator_" in state or state[
-                "_selection_input_"
-            ] == _SelectionInput.from_selector(self):
+            saved = state["_selection_input_"]
+            recoverable = (
+                saved if "best_estimator_" in state else _SelectionInput.from_selector(self)
+            )
+            if type(saved) is type(recoverable) and saved == recoverable:
                 del state["_selection_input_"]
         return state
 
@@ -4985,9 +5020,13 @@ class GAFeatureSelectionCV(
         return self._transform_validated(X, ("csr", "csc"), finite, input_format)
 
     def _transform_validated(self, X, accept_sparse, finite, input_format):
-        force_object = getattr(self, "_object_feature_values_", False)
-        if isinstance(X, (list, tuple, pd.DataFrame)) and (
-            force_object or getattr(self, "_preserved_dataframe_", False) or input_format.raw
+        force_object = not input_format.native_array and getattr(
+            self, "_object_feature_values_", False
+        )
+        if (
+            not input_format.native_array
+            and isinstance(X, (list, tuple, pd.DataFrame))
+            and (force_object or getattr(self, "_preserved_dataframe_", False) or input_format.raw)
         ):
             X = _raw_feature_input(
                 X, finite=finite, stack_passthrough=input_format.stack_passthrough

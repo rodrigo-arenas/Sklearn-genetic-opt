@@ -1567,6 +1567,114 @@ def test_ensemble_models_share_original_selected_columns(family, raw, ensemble):
     np.testing.assert_allclose(selector.predict(X[-8:]), reference.predict(X[-8:, mask]))
 
 
+@pytest.mark.parametrize("base_kind", ["pipeline", "grid", "stack"])
+def test_adaboost_regression_uses_original_categories_for_each_mask(base_kind):
+    from sklearn.ensemble import AdaBoostRegressor, StackingRegressor
+    from sklearn.dummy import DummyRegressor
+    from sklearn.linear_model import Ridge
+
+    y = np.tile([0, 1], 36)
+    X = np.where(np.column_stack((y, 1 - y)), "01", "1").astype(object)
+    encoder = OneHotEncoder(handle_unknown="ignore")
+    base = make_pipeline(encoder, DecisionTreeRegressor(max_depth=2, random_state=11))
+    if base_kind == "stack":
+        X = X.astype(str)
+        # hstack promotes the numeric prediction to a string alongside Unicode columns.
+        base = StackingRegressor(
+            [("prior", DummyRegressor(strategy="constant", constant=0.5))],
+            passthrough=True,
+            final_estimator=make_pipeline(
+                OneHotEncoder(categories=[["0.5"], ["01", "1"]]), Ridge()
+            ),
+            cv=2,
+        )
+    model = AdaBoostRegressor(base, n_estimators=2, random_state=11)
+    if base_kind == "grid":
+        model = GridSearchCV(
+            AdaBoostRegressor(n_estimators=2, random_state=11),
+            {"estimator": [base]},
+            cv=2,
+            error_score="raise",
+        )
+    selector = _fit_small_feature_selector(model, X[:-8], y[:-8], max_features=1)
+    mask = selector.get_support()
+    native = clone(model).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_array_equal(
+        selector.predict(X[-8:].tolist()), native.predict(X[-8:, mask].tolist())
+    )
+    for index, columns in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(model, X[:-8, columns], y[:-8], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{fold}_test_score"][index] for fold in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    missing = X[:2].astype(object)
+    missing[0, :] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        native.predict(missing[:, mask])
+    with pytest.raises(ValueError, match="NaN"):
+        selector.predict(missing)
+
+
+@pytest.mark.parametrize("wrapper", ["direct", "grid", "pipeline_grid"])
+def test_adaboost_regression_validates_mixed_lists_before_encoding(wrapper):
+    from sklearn.ensemble import AdaBoostRegressor
+
+    X = [[1], ["1"], [2], ["2"]] * 16
+    y = np.tile([0, 0, 1, 1], 16)
+    base = make_pipeline(OneHotEncoder(), DecisionTreeRegressor(random_state=11))
+    model = AdaBoostRegressor(base, n_estimators=2, random_state=11)
+    if wrapper == "grid":
+        model = GridSearchCV(model, {"estimator": [base]}, cv=2, error_score="raise")
+    elif wrapper == "pipeline_grid":
+        model = GridSearchCV(
+            make_pipeline("passthrough", model),
+            {"adaboostregressor__n_estimators": [2]},
+            cv=2,
+            error_score="raise",
+        )
+    native = clone(model).fit(X[:-4], y[:-4])
+    selector = _fit_small_feature_selector(model, X[:-4], y[:-4], max_features=1)
+    np.testing.assert_array_equal(selector.predict(X[-4:]), native.predict(X[-4:]))
+
+
+def test_adaboost_numeric_pipeline_accepts_numeric_object_arrays():
+    from sklearn.ensemble import AdaBoostRegressor
+    from sklearn.linear_model import Ridge
+
+    X, y = load_diabetes(return_X_y=True)
+    model = AdaBoostRegressor(
+        make_pipeline(FunctionTransformer(np.log1p), Ridge()), n_estimators=2, random_state=11
+    )
+    selector = _fit_small_feature_selector(model, X[:60].astype(object), y[:60])
+    mask = selector.get_support()
+    native = clone(model).fit(X[:60, mask], y[:60])
+    np.testing.assert_allclose(selector.predict(X[60:65]), native.predict(X[60:65, mask]))
+
+
+def test_adaboost_can_fit_a_custom_regressor_without_estimator_tags():
+    from sklearn.ensemble import AdaBoostRegressor
+
+    class MeanRegressor:
+        def get_params(self, deep=True):
+            return {}
+
+        def set_params(self):
+            return self
+
+        def fit(self, X, y):
+            self.mean_ = np.mean(y)
+            return self
+
+        def predict(self, X):
+            return np.full(len(X), self.mean_)
+
+    X, y = load_diabetes(return_X_y=True)
+    model = AdaBoostRegressor(MeanRegressor(), n_estimators=2, random_state=11)
+    selector = _fit_small_feature_selector(model, X[:60], y[:60])
+    mask = selector.get_support()
+    native = clone(model).fit(X[:60, mask], y[:60])
+    np.testing.assert_allclose(selector.predict(X[60:65]), native.predict(X[60:65, mask]))
+
+
 @pytest.mark.parametrize("passthrough", [False, True])
 def test_stacking_final_encoder_sees_categories_only_with_passthrough(passthrough):
     from sklearn.ensemble import StackingClassifier
