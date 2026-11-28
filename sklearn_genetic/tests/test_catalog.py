@@ -111,13 +111,14 @@ def test_cloned_estimator_choices_resolve_nested_object_array_options(engine, ne
 @pytest.mark.parametrize(
     "engine", ["deap", pytest.param("scipy", marks=requires_scipy_backend), *BACKENDS]
 )
-@pytest.mark.parametrize("columns", ["dtype", "names"])
+@pytest.mark.parametrize("columns", ["dtype", "names", "union"])
 def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(
     engine, columns, tmp_path
 ):
     import pandas as pd
     from sklearn.compose import make_column_selector, make_column_transformer
     from sklearn.model_selection import cross_val_score
+    from sklearn.pipeline import FeatureUnion
     from sklearn.preprocessing import OneHotEncoder
 
     if engine != "deap":
@@ -128,24 +129,35 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(
     train, test, y_train, y_test = train_test_split(
         X, y, test_size=0.25, random_state=31, stratify=y
     )
-    preprocessor = make_column_transformer(
+    specifications = [
         (
             OneHotEncoder(handle_unknown="ignore", sparse_output=False),
             make_column_selector(dtype_include="category"),
         ),
         (StandardScaler(), make_column_selector(dtype_include="number")),
-    )
-    estimator = Pipeline(
-        [("encode", preprocessor), ("tree", DecisionTreeClassifier(random_state=31))]
-    )
+    ]
+
+    def estimator_for(selections):
+        if columns == "union":
+            prep = FeatureUnion(
+                [
+                    ("categories", make_column_transformer(selections[0])),
+                    ("numbers", make_column_transformer(selections[1])),
+                ],
+                transformer_weights={"numbers": 0.5},
+            )
+        else:
+            prep = make_column_transformer(*selections)
+        return Pipeline([("encode", prep), ("tree", DecisionTreeClassifier(random_state=31))])
+
+    reference_estimator = estimator_for(specifications)
+    if columns != "dtype":
+        specifications = [
+            (transformer, np.asarray(select(train))) for transformer, select in specifications
+        ]
+    estimator = estimator_for(specifications)
     cv = StratifiedKFold(2, shuffle=True, random_state=31)
     finalist_cv = StratifiedKFold(3, shuffle=True, random_state=32)
-    reference_estimator = clone(estimator)
-    if columns == "names":
-        preprocessor.transformers = [
-            (name, transformer, np.asarray(select(train)))
-            for name, transformer, select in preprocessor.transformers
-        ]
     model = GAFeatureSelectionCV(
         estimator,
         cv=cv,
@@ -160,7 +172,7 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(
         error_score="raise",
         random_state=31,
         verbose=False,
-    ).set_params(preserve_dataframe="align_named_columns" if columns == "names" else True)
+    ).set_params(preserve_dataframe="align_named_columns" if columns != "dtype" else True)
     fitted = (
         clone(model)
         .set_output(transform="pandas")
@@ -181,6 +193,10 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(
         np.testing.assert_array_equal(row["cv_scores"], expected)
     selected = fitted.get_support()
     reference = clone(reference_estimator).fit(train.iloc[:, selected], y_train)
+    np.testing.assert_allclose(
+        fitted.best_estimator_.named_steps["encode"].transform(test.iloc[:, selected]),
+        reference.named_steps["encode"].transform(test.iloc[:, selected]),
+    )
     np.testing.assert_array_equal(fitted.predict(test), reference.predict(test.iloc[:, selected]))
     assert fitted.score(test, y_test) == reference.score(test.iloc[:, selected], y_test)
     pd.testing.assert_frame_equal(fitted.transform(test), test.iloc[:, selected])

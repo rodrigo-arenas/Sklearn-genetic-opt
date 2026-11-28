@@ -371,8 +371,11 @@ receives its surviving columns in the declared order. A surviving scalar name
 still gives a one-dimensional input to a text vectorizer. A branch with no
 surviving columns is skipped. Misspelled names still raise scikit-learn's
 column-selection error. This applies to a `ColumnTransformer` used directly
-or as the first active step of a pipeline. Callable and positional selectors
-keep their usual scikit-learn behavior.
+or as the first active step of a pipeline. With a `FeatureUnion` at the
+input, each parallel branch can use its own named `ColumnTransformer`.
+Later pipeline steps consume the columns produced by the preceding
+transformations. Callable and positional selectors keep their usual
+scikit-learn behavior.
 
 ```python
 from sklearn.compose import make_column_transformer

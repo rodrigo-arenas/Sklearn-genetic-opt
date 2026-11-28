@@ -1028,16 +1028,26 @@ def _retained_column_names(columns, omitted):
 
 def _project_named_columns(estimator, names, mask):
     """Adapt fixed names only where the estimator consumes the original DataFrame."""
-    if type(estimator) is Pipeline and _has_named_steps(estimator.steps):
-        for index, (name, step) in enumerate(estimator.steps):
+    if type(estimator) in (Pipeline, FeatureUnion):
+        sequential = type(estimator) is Pipeline
+        attribute = "steps" if sequential else "transformer_list"
+        steps = getattr(estimator, attribute)
+        if not _has_named_steps(steps):
+            return estimator
+        updated = None
+        for index, (name, step) in enumerate(steps):
             if step is None or (isinstance(step, str) and step == "passthrough"):
                 continue
             projected = _project_named_columns(step, names, mask)
             if projected is not step:
-                estimator = copy(estimator)
-                estimator.steps = list(estimator.steps)
-                estimator.steps[index] = (name, projected)
-            break
+                if updated is None:
+                    updated = list(steps)
+                updated[index] = (name, projected)
+            if sequential:
+                break
+        if updated is not None:
+            estimator = copy(estimator)
+            setattr(estimator, attribute, updated)
     elif type(estimator) is ColumnTransformer and isinstance(estimator.transformers, (list, tuple)):
         omitted = set(names[~mask]).difference(names[mask])
         branches = []
@@ -4015,7 +4025,8 @@ class GAFeatureSelectionCV(
         prediction. Both enabled modes require a DataFrame. With True,
         fixed column names are required. With 'align_named_columns', an input
         ColumnTransformer selects the surviving names from each fixed scalar
-        or list of names, including when it opens a Pipeline.
+        or list of names. Alignment also applies at the start of a Pipeline
+        and in branches of an input FeatureUnion.
         Use ``set_output`` to control the container returned by ``transform``.
 
     ensemble_sample_weight : bool, default=False
