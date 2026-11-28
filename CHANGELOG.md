@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection recognizes a leading `FunctionTransformer()` in a pipeline.
+  Encoders receive the original categories and imputers can handle missing
+  values inside each fold, including in nested pipelines.
+
 - Feature selection keeps exact integer categories alongside floating-point
   measurements for encoders, including in `ColumnTransformer` and `FeatureUnion`.
   This includes DataFrames that combine dense and pandas sparse columns.

@@ -222,9 +222,13 @@ pipeline whose final step makes predictions.
 For an estimator that advertises `allow_nan` through scikit-learn's tags,
 the selector preserves `NaN` in feature values during fit, transformation,
 prediction and scoring. The estimator still validates the selected data.
-For a scikit-learn `Pipeline`, the selector also checks the first active
-step's tag. This lets a step such as `SimpleImputer` handle missing values
-inside each cross-validation fit before passing the data to the classifier.
+For a scikit-learn `Pipeline`, the selector checks the step that first
+consumes the raw features, including inside nested pipelines. For example,
+in `make_pipeline(FunctionTransformer(), SimpleImputer(), LogisticRegression())`,
+the imputer receives missing values and learns its statistics in each
+training fold. A leading `FunctionTransformer()` likewise passes string
+categories to a subsequent encoder. Setting `validate=True` on the
+transformer applies its own input checks.
 If the first preprocessing step is a scikit-learn `ColumnTransformer`, its
 branches handle missing values in the columns selected for each fold. For
 example, one branch can use `SimpleImputer` on nullable numeric columns while

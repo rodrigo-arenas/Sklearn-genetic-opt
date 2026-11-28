@@ -242,18 +242,25 @@ def _feature_target_format(estimator):
     return accepts_matrix, matrix_required
 
 
+def _is_feature_identity(step):
+    return type(step) is FunctionTransformer and step.func is None and not step.validate
+
+
 def _feature_pipeline_step(estimator, *, last=False):
-    """Find the first or last active step, including inside nested pipelines."""
+    """Find the input consumer or final active step, including in nested pipelines."""
     if type(estimator) is not Pipeline:
         return estimator
     steps = reversed(estimator.steps) if last else estimator.steps
+    identity = None
     for _, step in steps:
         if step is None or isinstance(step, str):
             continue
         active = _feature_pipeline_step(step, last=last)
         if active is not None:
-            return active
-    return None
+            if last or not _is_feature_identity(active):
+                return active
+            identity = active
+    return identity
 
 
 def _check_feature_selection_input(estimator):
@@ -283,12 +290,7 @@ def _feature_step_allows_nan(estimator, *, in_union=False):
         return all(
             _feature_step_allows_nan(branch, in_union=True) for _, branch in first.transformer_list
         )
-    if (
-        in_union
-        and type(first) is FunctionTransformer
-        and first.func is None
-        and not first.validate
-    ):
+    if in_union and _is_feature_identity(first):
         return True
     return _allows_nan(first)
 

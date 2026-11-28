@@ -28,7 +28,7 @@ from sklearn.model_selection import (
 from sklearn.multioutput import MultiOutputRegressor
 from sklearn.neighbors import KNeighborsClassifier, LocalOutlierFactor
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.svm import SVC
 from sklearn.utils.validation import check_is_fitted
 from sklearn.cluster import KMeans
@@ -265,7 +265,10 @@ def test_selector_pipeline_preserves_columns_and_reports_sparse_support(layout, 
 
 @pytest.mark.parametrize("as_dataframe", [False, True])
 @pytest.mark.parametrize("encoder_name", ["onehot", "ordinal"])
-def test_feature_selection_preserves_categories_for_pipeline_encoder(as_dataframe, encoder_name):
+@pytest.mark.parametrize("identity", [False, True])
+def test_feature_selection_preserves_categories_for_pipeline_encoder(
+    as_dataframe, encoder_name, identity
+):
     iris = load_iris(as_frame=True)
     X = np.where(iris.data.to_numpy() < [5.8, 3.0, 3.8, 1.2], "low", "high")
     X_train, X_test, y_train, y_test = train_test_split(
@@ -280,7 +283,8 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(as_datafram
         if encoder_name == "onehot"
         else OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
     )
-    pipeline = make_pipeline("passthrough", encoder, DecisionTreeClassifier(random_state=0))
+    prefix = make_pipeline("passthrough", FunctionTransformer()) if identity else "passthrough"
+    pipeline = make_pipeline(prefix, encoder, DecisionTreeClassifier(random_state=0))
     selector = GAFeatureSelectionCV(
         pipeline,
         scoring="accuracy",
@@ -314,7 +318,7 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(as_datafram
         assert genetic_search.get_tags(selector).input_tags.categorical
 
 
-@pytest.mark.parametrize("kind", ["kernel", "distances", "pipeline", "outlier"])
+@pytest.mark.parametrize("kind", ["kernel", "distances", "pipeline", "identity", "outlier"])
 def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, monkeypatch):
     X, y = load_iris(return_X_y=True)
     if kind in ("distances", "outlier"):
@@ -326,8 +330,9 @@ def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, mo
     else:
         pairwise = rbf_kernel(X, gamma=0.2)
         estimator = SVC(kernel="precomputed")
-        if kind == "pipeline":
-            estimator = make_pipeline("passthrough", estimator)
+        if kind in ("pipeline", "identity"):
+            prefix = FunctionTransformer() if kind == "identity" else "passthrough"
+            estimator = make_pipeline(prefix, estimator)
 
     cv_calls = []
     original = genetic_search.cross_validate
@@ -986,16 +991,20 @@ def test_feature_union_combines_imputation_and_missing_indicators_inside_folds(a
     np.testing.assert_allclose(selector.predict(X[-12:]), reference.predict(X[-12:, mask]))
 
 
-def test_feature_union_can_keep_raw_missing_values_in_an_identity_branch():
+@pytest.mark.parametrize("layout", ["union", "pipeline"])
+def test_feature_selection_passes_missing_values_through_identity_steps(layout):
     from sklearn.impute import SimpleImputer
     from sklearn.pipeline import make_union
-    from sklearn.preprocessing import FunctionTransformer
 
     X, y = load_iris(return_X_y=True)
     X[::6] = np.nan
-    estimator = make_pipeline(
-        make_union(FunctionTransformer(), SimpleImputer()), DecisionTreeClassifier(random_state=17)
-    )
+    if layout == "union":
+        preprocessing = make_union(FunctionTransformer(), SimpleImputer())
+        identity_param = "estimator__featureunion__functiontransformer__validate"
+    else:
+        preprocessing = make_pipeline(FunctionTransformer(), SimpleImputer())
+        identity_param = "estimator__pipeline__functiontransformer__validate"
+    estimator = make_pipeline(preprocessing, DecisionTreeClassifier(random_state=17))
     selector = GAFeatureSelectionCV(
         estimator,
         cv=2,
@@ -1010,7 +1019,7 @@ def test_feature_union_can_keep_raw_missing_values_in_an_identity_branch():
     expected = cross_val_score(estimator, X[:, mask], y, cv=2, error_score="raise")
     assert selector.best_score_ == pytest.approx(expected.mean())
     finite = np.isfinite(X).all(axis=1)
-    strict = clone(selector).set_params(estimator__featureunion__functiontransformer__validate=True)
+    strict = clone(selector).set_params(**{identity_param: True})
     strict.fit(X[finite], y[finite])
     with pytest.raises(ValueError, match="Input X contains NaN"):
         strict.transform(X)
@@ -1018,7 +1027,6 @@ def test_feature_union_can_keep_raw_missing_values_in_an_identity_branch():
 
 def test_parallel_feature_selection_rejects_numeric_infinity_in_object_inputs():
     from sklearn.compose import make_column_transformer
-    from sklearn.preprocessing import FunctionTransformer
 
     X, y = load_iris(return_X_y=True)
     X = X.astype(object)
