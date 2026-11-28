@@ -2879,29 +2879,37 @@ def test_gasearch_pipeline_keeps_implicit_group_splitter_request():
         assert set(groups[train]).isdisjoint(groups[test])
 
 
-@pytest.mark.parametrize("finalist_only", [True, False])
-def test_gasearch_respects_explicit_unset_groups_in_pipeline(finalist_only):
+@pytest.mark.parametrize("grouped_stage", ["search", "finalists", "outer"])
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_search_respects_explicit_unset_groups_in_pipeline(grouped_stage, search_type):
     from sklearn import config_context
     from sklearn.exceptions import UnsetMetadataPassedError
-    from sklearn.model_selection import GroupKFold
+    from sklearn.model_selection import GroupKFold, cross_validate
 
     groups = np.arange(48) % 6
-    search = GASearchCV(
+    search = search_type(
         DecisionTreeClassifier(random_state=31),
-        param_grid={"max_depth": Integer(1, 2)},
-        cv=2 if finalist_only else GroupKFold(2),
-        final_selection=finalist_only,
+        cv=GroupKFold(2) if grouped_stage == "search" else 2,
+        final_selection=grouped_stage == "finalists",
         final_selection_cv=GroupKFold(3),
         population_size=2,
         generations=0,
         random_state=31,
         n_jobs=1,
         verbose=False,
+        **({"param_grid": {"max_depth": Integer(1, 2)}} if search_type is GASearchCV else {}),
     )
     with config_context(enable_metadata_routing=True):
         search.set_fit_request(groups=None)
         with pytest.raises(UnsetMetadataPassedError, match="groups"):
-            make_pipeline(search).fit(X_train[:48], y_train[:48], groups=groups)
+            cross_validate(
+                make_pipeline(search),
+                X_train[:48],
+                y_train[:48],
+                cv=GroupKFold(2),
+                params={"groups": groups},
+                error_score="raise",
+            )
 
 
 def test_fit_without_groups_keeps_old_style_custom_cv_working():

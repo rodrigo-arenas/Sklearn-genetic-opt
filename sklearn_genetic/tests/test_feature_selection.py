@@ -1375,6 +1375,39 @@ def test_pipeline_requests_no_groups_for_unused_finalists(inactive, search_type)
         assert not search.get_metadata_routing().consumes("fit", ["groups"])
 
 
+def test_pipeline_with_ungrouped_selector_allows_outer_group_kfold():
+    from sklearn import config_context
+
+    X, y = load_iris(return_X_y=True)
+    groups = np.arange(len(y)) % 6
+    selector = GAFeatureSelectionCV(
+        DecisionTreeClassifier(random_state=17),
+        cv=2,
+        refit=False,
+        population_size=4,
+        generations=0,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+    )
+    with config_context(enable_metadata_routing=True):
+        result = cross_validate(
+            make_pipeline(selector, DecisionTreeClassifier(random_state=17)),
+            X,
+            y,
+            cv=GroupKFold(3),
+            params={"groups": groups},
+            return_indices=True,
+            return_estimator=True,
+            error_score="raise",
+        )
+    for fitted, train, test in zip(
+        result["estimator"], result["indices"]["train"], result["indices"]["test"], strict=True
+    ):
+        assert fitted.steps[0][1].groups_ is None
+        assert set(groups[train]).isdisjoint(groups[test])
+
+
 def test_external_validation_routes_feature_selector_fit_and_score_metadata():
     from sklearn import config_context
 

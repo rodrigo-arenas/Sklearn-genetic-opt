@@ -265,7 +265,11 @@ Pipelines also forward those requests to the selector when they call
 `fit` or `fit_transform`.
 
 With metadata routing enabled, groups reach the selector when its search
-splitter or active finalist splitter requests them. Finalist validation
+splitter or active finalist splitter requests them. For example, an outer
+`GroupKFold` can consume `params={"groups": groups}` while a pipeline's
+`GAFeatureSelectionCV(cv=3)` uses ordinary inner folds. An explicit
+`set_fit_request(groups=None)` makes the selector reject routed group labels.
+Finalist validation
 runs when refitting and `final_selection` are enabled. See
 [grouped finalist validation](../tutorials/optimizer-backends#route-groups-to-feature-finalists)
 for an example.

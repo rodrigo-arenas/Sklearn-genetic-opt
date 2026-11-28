@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- A pipeline with `GAFeatureSelectionCV` can use grouped outer cross-validation
+  with ungrouped feature selection. An explicit `set_fit_request(groups=None)`
+  rejects routed group labels even when an inner splitter requests them.
+
 - With metadata routing enabled, `GASearchCV` receives group labels from a
   pipeline or outer cross-validation when only its finalist splitter requests them.
 
