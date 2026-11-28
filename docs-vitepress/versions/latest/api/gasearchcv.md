@@ -158,9 +158,13 @@ Changing `scoring` with `set_params` takes effect on the next fit. Until then,
 the fitted scorers keep their metadata requests.
 
 Pass `y` if the estimator or a step in a scikit-learn `Pipeline` requires a
-target. The search raises a `ValueError` before evaluating candidates when a
-required target is missing. When the estimator accepts an omitted target,
-call `fit(X)`. CV, refit and `score(X)` omit the target.
+target. If the search space replaces pipeline steps, the configured candidates
+determine whether labels are required. For example, a grid that replaces
+`model=Ridge()` with `PCA(n_components=2)` allows `fit(X)`. CV, refit and
+`score(X)` then omit the target. If every candidate requires labels, the search
+raises a `ValueError` before evaluating candidates. In a mixed search, a
+supervised candidate that fails without labels follows the usual `error_score`
+setting.
 See [custom scoring without labels](../examples/unlabeled-outlier-scoring).
 
 After `set_params(estimator=...)` or a change to an `estimator__...` parameter,

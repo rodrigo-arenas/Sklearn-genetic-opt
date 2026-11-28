@@ -857,6 +857,80 @@ def test_fit_requires_supervised_target_before_search(search_type, model, as_lis
     assert not hasattr(search, "fit_counts_")
 
 
+@pytest.mark.parametrize("layout", ["final", "nested_step", "whole_pipeline"])
+def test_unlabeled_search_uses_configured_pipeline_steps_in_each_fold(layout):
+    from sklearn.decomposition import PCA
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+
+    features = np.random.default_rng(17).normal(size=(36, 4))
+    native = make_pipeline(StandardScaler(), PCA(n_components=2))
+    if layout == "nested_step":
+        preprocessing = Pipeline(
+            [("supervised", LinearDiscriminantAnalysis()), ("scale", StandardScaler())]
+        )
+        template = Pipeline([("prep", preprocessing), ("pca", PCA(n_components=2))])
+        grid = {"prep__supervised": Categorical(["passthrough"])}
+    else:
+        template = make_pipeline(StandardScaler(), Ridge())
+        grid = (
+            {"ridge": Categorical([PCA(n_components=2)])}
+            if layout == "final"
+            else {"steps": Categorical([native.steps])}
+        )
+    search = _small_search(GASearchCV, template, cv=2, param_grid=grid).fit(features[:30])
+
+    reference = cross_val_score(native, features[:30], cv=2)
+    for fold, score in enumerate(reference):
+        np.testing.assert_allclose(search.cv_results_[f"split{fold}_test_score"], score)
+    np.testing.assert_allclose(
+        search.transform(features[30:]), native.fit(features[:30]).transform(features[30:])
+    )
+    assert search.score(features[30:]) == pytest.approx(native.score(features[30:]))
+
+
+def test_unlabeled_search_can_score_mixed_supervised_and_unsupervised_candidates():
+    from sklearn.decomposition import PCA
+    from sklearn.exceptions import FitFailedWarning
+
+    features = np.random.default_rng(17).normal(size=(32, 4))
+    supervised, unsupervised = Ridge(), PCA(n_components=2)
+    template = Pipeline([("scale", StandardScaler()), ("model", supervised)])
+    search = _small_search(
+        GASearchCV,
+        template,
+        cv=2,
+        refit=False,
+        param_grid={"model": Categorical([supervised, unsupervised])},
+        warm_start_configs=[{"model": supervised}, {"model": unsupervised}],
+    ).set_params(error_score=np.nan)
+    with pytest.warns(FitFailedWarning, match="fits failed"):
+        search.fit(features)
+
+    expected = cross_val_score(make_pipeline(StandardScaler(), unsupervised), features, cv=2).mean()
+    assert isinstance(search.best_params_["model"], PCA)
+    assert search.best_score_ == pytest.approx(expected)
+    for params, score in zip(search.cv_results_["params"], search.cv_results_["mean_test_score"]):
+        if isinstance(params["model"], Ridge):
+            assert np.isnan(score)
+        else:
+            assert score == pytest.approx(expected)
+
+
+def test_search_requires_labels_when_all_configured_pipeline_steps_are_supervised():
+    from sklearn.decomposition import PCA
+
+    template = make_pipeline(StandardScaler(), PCA())
+    search = _small_search(
+        GASearchCV,
+        template,
+        cv=2,
+        param_grid={"pca": Categorical([Ridge(), DecisionTreeRegressor(random_state=17)])},
+    )
+    with pytest.raises(ValueError, match="Pipeline requires y to be passed"):
+        search.fit(np.ones((20, 4)))
+    assert not hasattr(search, "fit_counts_")
+
+
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 @pytest.mark.parametrize("layout", ["array", "list", "dataframe"])
 def test_fit_accepts_estimator_with_optional_target(search_type, layout):
@@ -1821,6 +1895,27 @@ def test_checkpoint_resume_rebuilds_saved_space_after_different_constructor_grid
         and params["min_samples_leaf"] in {1, 2}
         for params in resumed.cv_results_["params"]
     )
+
+
+def test_checkpoint_resume_validates_missing_target_against_restored_pipeline_grid(tmp_path):
+    from sklearn.decomposition import PCA
+
+    checkpoint = ModelCheckpoint(checkpoint_path=str(tmp_path / "unlabeled.pkl"))
+    features = np.random.default_rng(17).normal(size=(30, 4))
+    template = Pipeline([("scale", StandardScaler()), ("model", PCA())])
+    saved = (
+        _small_search(
+            GASearchCV, template, cv=2, param_grid={"model__n_components": Categorical([2])}
+        )
+        .set_params(generations=1)
+        .fit(features, callbacks=[checkpoint])
+    )
+    resumed = _small_search(
+        GASearchCV, template, cv=2, param_grid={"model": Categorical([Ridge()])}
+    ).fit(features, callbacks=[checkpoint])
+
+    assert resumed.best_params_ == saved.best_params_
+    np.testing.assert_allclose(resumed.transform(features), saved.transform(features))
 
 
 def test_wrong_parallel_backend():

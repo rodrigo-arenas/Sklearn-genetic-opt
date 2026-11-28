@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- `GASearchCV.fit(X)` accepts a pipeline whose search space removes the
+  need for labels, including replacements inside nested preprocessing steps.
+  Mixed supervised and unsupervised candidates respect `error_score`.
+
 - Scikit-learn can discover multi-output and positive-target requirements from
   the estimator inside a genetic search or feature-selection pipeline.
 

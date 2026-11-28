@@ -206,28 +206,36 @@ def _allows_nan(estimator):
     return get_tags(estimator).input_tags.allow_nan
 
 
-def _requires_target(estimator):
-    if validate_data is None:
-        required = _safe_tags(estimator, key="requires_y")
-    elif hasattr(estimator, "__sklearn_tags__"):
-        required = get_tags(estimator).target_tags.required
-    else:
+def _pipeline_layout_requires_target(steps, grid):
+    if not _has_named_steps(steps):
         return False
-    if required:
-        return True
-    # Pipeline does not propagate the target requirement of its steps.
-    # Subclasses can define their own fit contract through their tags.
-    if type(estimator) is Pipeline and _has_named_steps(estimator.steps):
-        return any(
-            _requires_target(step)
-            for _, step in estimator.steps
-            if step is not None and not isinstance(step, str)
-        )
+    for name, step in steps:
+        choices = _feature_choices(grid, name, step)
+        if choices is not None:
+            nested = _component_grid(grid, name)
+            if all(_requires_target(choice, nested) for choice in choices):
+                return True
     return False
 
 
-def _check_required_target(estimator, y):
-    if y is None and _requires_target(estimator):
+def _requires_target(estimator, grid=None):
+    # Standard pipelines pass y to every active step. Check each candidate
+    # layout before rejecting an unlabeled fit. Subclasses own their tags.
+    if type(estimator) is Pipeline:
+        grid = {} if grid is None else grid
+        layouts = _feature_choices(grid, "steps", estimator.steps)
+        return layouts is not None and all(
+            _pipeline_layout_requires_target(steps, grid) for steps in layouts
+        )
+    if estimator is None or isinstance(estimator, str):
+        return False
+    if validate_data is None:
+        return _safe_tags(estimator, key="requires_y")
+    return hasattr(estimator, "__sklearn_tags__") and get_tags(estimator).target_tags.required
+
+
+def _check_required_target(estimator, y, grid=None):
+    if y is None and _requires_target(estimator, grid):
         raise ValueError(
             f"{type(estimator).__name__} requires y to be passed, but the target y is None."
         )
@@ -240,19 +248,19 @@ def _feature_target_estimator(estimator):
     return estimator if last is None else last
 
 
-def _set_search_target_tags(search, tags):
+def _set_search_target_tags(search, tags, grid=None):
     final = _feature_target_estimator(search.estimator)
     if validate_data is None:
         target = _safe_tags(final)
         for name in ("multioutput", "multioutput_only", "requires_positive_y"):
             tags[name] = target[name]
-        tags["requires_y"] = _requires_target(search.estimator)
+        tags["requires_y"] = _requires_target(search.estimator, grid)
         if search.refit or getattr(search, "_estimator_type", None) == "classifier":
             tags["multilabel"] = target["multilabel"]
     else:
         if hasattr(final, "__sklearn_tags__"):
             tags.target_tags = copy(get_tags(final).target_tags)
-        tags.target_tags.required = _requires_target(search.estimator)
+        tags.target_tags.required = _requires_target(search.estimator, grid)
     return tags
 
 
@@ -3330,7 +3338,6 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
 
     def _fit_search(self, X, y, callbacks, groups, fit_params, *, method="fit", winner_params=None):
         self._clear_fit_details()
-        _check_required_target(self.estimator, y)
         self.X_ = X
         self.y_ = y
         self.groups_ = groups
@@ -3347,6 +3354,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         checkpoint, context = self._prepare_checkpoint(optimizer)
         legacy_checkpoint = checkpoint if optimizer is None else None
         runtime = _restore_legacy_checkpoint(self, legacy_checkpoint)
+        _check_required_target(self.estimator, self.y_, self._tag_param_grid())
         if method != "fit" and not self.refit:
             raise ValueError(f"{method} requires refitting the winning estimator")
         restored_adapter_state = runtime.get("adapter_state")
@@ -3545,23 +3553,25 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
             scorer=scorer, method_mapping=MethodMapping().add(caller="score", callee="score")
         )
 
-    def _allows_missing_input(self):
+    def _tag_param_grid(self):
         grid = self.param_grid
         if not isinstance(grid, Mapping) or not all(isinstance(name, str) for name in grid):
-            grid = {}
-        return _search_allows_nan(self.estimator, grid)
+            return {}
+        return grid
 
     if validate_data is None:
 
         def _more_tags(self):
             tags = super()._more_tags()
-            tags["allow_nan"] = self._allows_missing_input()
-            return _set_search_target_tags(self, tags)
+            grid = self._tag_param_grid()
+            tags["allow_nan"] = _search_allows_nan(self.estimator, grid)
+            return _set_search_target_tags(self, tags, grid)
 
     def __sklearn_tags__(self):
         tags = super().__sklearn_tags__()
-        tags.input_tags.allow_nan = self._allows_missing_input()
-        return _set_search_target_tags(self, tags)
+        grid = self._tag_param_grid()
+        tags.input_tags.allow_nan = _search_allows_nan(self.estimator, grid)
+        return _set_search_target_tags(self, tags, grid)
 
     def get_metadata_routing(self):
         """Expose fit, scoring and prediction requests to parent estimators."""
