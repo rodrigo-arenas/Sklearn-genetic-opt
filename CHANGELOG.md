@@ -5,6 +5,14 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+### Search spaces
+
+- `Integer(lower, upper, distribution="log-uniform")` samples positive integer
+  hyperparameters across orders of magnitude. Smart initialization, random
+  draws and the five built-in optimization backends use the same integer bins.
+  See the [fixed-budget comparison](docs-vitepress/versions/latest/recipes/advanced/compare-integer-distributions.md)
+  for a worked example with tree leaf sizes.
+
 ### Scikit-learn compatibility
 
 - `from_sklearn_space` preserves integer offsets in SciPy `randint` and the

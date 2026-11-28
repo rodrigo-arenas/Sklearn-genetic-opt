@@ -25,21 +25,38 @@ Integer(lower, upper, distribution="uniform")
 |-----------|------|---------|-------------|
 | `lower` | int | — | Minimum value (inclusive) |
 | `upper` | int | — | Maximum value (inclusive) |
-| `distribution` | str | `"uniform"` | Sampling distribution: `"uniform"` |
+| `distribution` | str | `"uniform"` | Sampling distribution. Use `"log-uniform"` to sample across orders of magnitude. |
 
 Candidate repair and local refinement preserve integer values exactly,
 including adjacent values above `2**53`. Pass large integer warm-start
 values as Python or NumPy integers to preserve their identity.
 Equal bounds hold an integer parameter fixed. Sampling that dimension returns
 the exact Python integer, including values outside the signed 64-bit range.
+Log-uniform bounds must be positive. For variable bounds, log-uniform sampling
+draws a value on `[lower, upper + 1)` and rounds down. Each integer `k` has
+probability `log((k + 1) / k) / log((upper + 1) / lower)`. The initializer and
+built-in optimizer backends use the same bins. DEAP local refinement measures
+its radius in log coordinates and skips the current bin. If the radius covers
+only that bin, refinement tries an adjacent in-bounds integer.
+
+The precision check for very wide ranges requires
+`(upper + 1) * log((upper + 1) / lower) <= 2**48` for variable bounds.
+Narrow ranges can use large integer endpoints because the calculation uses
+offsets from `lower`. If the logarithmic span is below float precision, the
+bins have equal width at that precision.
+
 To evaluate a few scales early while keeping a full integer range, see the
 [integer warm-start example](../guide/choosing-search-spaces#start-an-integer-search-at-several-scales).
 
 **Example:**
 
 ```python
-"n_estimators": Integer(50, 500),
-"max_depth": Integer(1, 20),
+from sklearn_genetic.space import Integer
+
+param_grid = {
+    "n_estimators": Integer(16, 1024, distribution="log-uniform"),
+    "max_depth": Integer(1, 20),
+}
 ```
 
 ## Continuous

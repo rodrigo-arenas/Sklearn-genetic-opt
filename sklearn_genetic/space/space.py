@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from functools import cached_property
-from math import inf, isfinite, nextafter
+from math import expm1, floor, inf, isfinite, log1p, nextafter
 import random
 from struct import pack
 from sys import float_info
@@ -142,8 +142,9 @@ class Integer(BaseDimension):
         upper : int, default=None
             Upper bound of the possible values of the hyperparameter.
 
-        distribution : str, default="uniform"
-            Distribution to sample initial population and mutation values, currently only supports 'uniform'.
+        distribution : {'uniform', 'log-uniform'}, default='uniform'
+            Sampling distribution. Log-uniform samples the floor of a log-uniform
+            draw on [lower, upper + 1) and requires a positive lower bound.
         random_state : int or None, RandomState instance, default=None
             Pseudo random number generator state used for random dimension sampling.
         """
@@ -165,9 +166,31 @@ class Integer(BaseDimension):
         self.lower = lower
         self.upper = upper
         self.distribution = distribution
+        if distribution == "log-uniform":
+            self._validate_log_bounds()
         self.random_state = random_state
         self.rng = (
             np.random.default_rng(self.random_state) if self.random_state is not None else None
+        )
+
+    def _validate_log_bounds(self):
+        if self.lower <= 0:
+            raise ValueError(
+                "lower bound must be greater than zero for the log-uniform distribution"
+            )
+        if self.lower == self.upper:
+            return
+        count = self.upper - self.lower + 1
+        # The smallest bin is at the upper end. Its unit width is at least
+        # 1 / ((upper + 1) * log((upper + 1) / lower)). Leave room for rounding
+        # in both directions without multiplying floats by huge integer bounds.
+        limit = 1 / (16 * float_info.epsilon)
+        if count <= limit:
+            ratio = count / self.lower
+            if ratio < float_info.epsilon or count * (1 + ratio) * (log1p(ratio) / ratio) <= limit:
+                return
+        raise ValueError(
+            "log-uniform integer bounds are too wide for floating-point optimizer coordinates"
         )
 
     def __repr__(self) -> str:
@@ -181,10 +204,41 @@ class Integer(BaseDimension):
 
         if self.lower == self.upper:
             return int(self.lower)
+        if self.distribution == "log-uniform":
+            rng = self.rng if self.rng is not None else check_random_state(None)
+            return self._from_unit(rng.random())
         # Match SciPy's int64 draws even on platforms where randint defaults to int32.
         if self.rng is None:
             return int(np.random.randint(self.lower, self.upper + 1, dtype=np.int64))
         return int(self.rng.integers(self.lower, self.upper + 1, dtype=np.int64))
+
+    def _to_unit(self, value):
+        if self.lower == self.upper:
+            return 0.5
+        if self.distribution == "log-uniform":
+            left, right = self._log_unit_bin(value)
+            return (left + right) / 2
+        return (int(value) - self.lower + 0.5) / (self.upper - self.lower + 1)
+
+    def _log_unit_bin(self, value):
+        count = self.upper - self.lower + 1
+        offset = int(value) - self.lower
+        log_span = log1p(count / self.lower)
+        if log_span < float_info.epsilon:
+            return offset / count, (offset + 1) / count
+        return log1p(offset / self.lower) / log_span, log1p((offset + 1) / self.lower) / log_span
+
+    def _from_unit(self, value):
+        if self.lower == self.upper:
+            return int(self.lower)
+        count = self.upper - self.lower + 1
+        log_span = log1p(count / self.lower) if self.distribution == "log-uniform" else 0.0
+        if log_span < float_info.epsilon:
+            # Narrow log intervals approach uniform bins at float precision.
+            offset = value * count
+        else:
+            offset = self.lower * expm1(float(value) * log_span)
+        return int(min(self.upper, max(self.lower, self.lower + floor(offset))))
 
     def _round_and_clip(self, value):
         if type(value) is int and type(self.lower) is int and type(self.upper) is int:

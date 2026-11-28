@@ -1,5 +1,4 @@
 import inspect
-from math import floor
 import random
 
 import numpy as np
@@ -48,11 +47,7 @@ def _default_estimator_params(estimator, space):
 
 def _sample_dimension_from_unit(dimension, value, interval=None):
     if isinstance(dimension, Integer):
-        lower, upper = dimension.lower, dimension.upper
-        if lower == upper:
-            return int(lower)
-        sampled = lower + floor(value * (upper - lower + 1))
-        return int(min(upper, max(lower, sampled)))
+        return dimension._from_unit(value)
 
     if isinstance(dimension, Continuous):
         return decode_real(dimension, value, interval=interval)

@@ -15,6 +15,7 @@ from ._telemetry import (
     population_fitness_stats,
 )
 from .optimizer_control import adaptive_tournament_size
+from .space import Integer
 from .utils._score_statistics import is_finite_score
 from .utils.random import weighted_bool_individual
 from .utils.tools import cxUniform, mutFlipBit
@@ -159,6 +160,15 @@ def _clone_feature_mask(x, memo=None, *, mask_type, native_attributes):
     return child
 
 
+def _mate_log_integer(first, second, dimension):
+    first_unit = [dimension._to_unit(first[0])]
+    second_unit = [dimension._to_unit(second[0])]
+    tools.cxSimulatedBinaryBounded(first_unit, second_unit, eta=10, low=0.0, up=1.0)
+    first[0] = dimension._from_unit(first_unit[0])
+    second[0] = dimension._from_unit(second_unit[0])
+    return first, second
+
+
 def register_parameters(self):
     self.toolbox = base.Toolbox()
     individual_type = _MaxParameterIndividual if self.criteria_sign > 0 else _MinParameterIndividual
@@ -182,11 +192,16 @@ def register_parameters(self):
 
     if len(self.space) == 1 and hasattr(list(self.space.param_grid.values())[0], "lower"):
         sampler = list(self.space.param_grid.values())[0]
-        lower, upper = sampler.lower, sampler.upper
-
-        self.toolbox.register(
-            "mate_raw", tools.cxSimulatedBinaryBounded, low=lower, up=upper, eta=10
-        )
+        if isinstance(sampler, Integer) and sampler.distribution == "log-uniform":
+            self.toolbox.register("mate_raw", _mate_log_integer, dimension=sampler)
+        else:
+            self.toolbox.register(
+                "mate_raw",
+                tools.cxSimulatedBinaryBounded,
+                low=sampler.lower,
+                up=sampler.upper,
+                eta=10,
+            )
     else:
         self.toolbox.register("mate_raw", tools.cxUniform, indpb=0.5)
 

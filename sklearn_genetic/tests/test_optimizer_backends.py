@@ -495,6 +495,67 @@ def test_scipy_minimize_cache_and_rounded_log_bounds():
     assert est.fit_stats_["cross_validate_calls"] < len(est.cv_results_["params"])
 
 
+@pytest.mark.parametrize("initializer", ["random", "smart"])
+def test_log_uniform_integer_initial_population_visits_multiple_scales(initializer):
+    dimension = Integer(1, 999_999, distribution="log-uniform")
+    model = search(
+        "parameters",
+        param_grid={"max_depth": dimension},
+        population_initializer=initializer,
+        population_size=12,
+        generations=0,
+    )
+    X, y = load_iris(return_X_y=True)
+
+    def depths():
+        return [row["max_depth"] for row in model.fit(X, y).cv_results_["params"]]
+
+    candidates = depths()
+    assert len(candidates) == 12
+    assert len({len(str(depth)) for depth in candidates}) >= 4
+    assert depths() == candidates
+
+
+@pytest.mark.parametrize(
+    "backend",
+    ["deap", pytest.param("scipy", marks=requires_scipy_backend), "nevergrad", "cmaes", "pymoo"],
+)
+def test_backends_propose_log_uniform_integers_from_log_coordinates(backend):
+    pytest.importorskip(backend)
+    upper = 999_999
+    warm = [15, 31, 63, 127, 255, 511]
+    X, y = load_iris(return_X_y=True)
+    options = (
+        {"algorithm": "eaDifferentialEvolution", "mutation_probability": 0.0}
+        if backend == "deap"
+        else {}
+    )
+
+    def propose(dimension, starts):
+        model = search(
+            "parameters",
+            param_grid={"ccp_alpha": dimension},
+            optimizer_backend=backend,
+            warm_start_configs=[{"ccp_alpha": value} for value in starts],
+            generations=1,
+            use_cache=False,
+            scoring=lambda *_: 0.0,
+            **options,
+        ).fit(X, y)
+        return [row["ccp_alpha"] for row in model.cv_results_["params"]]
+
+    candidates = propose(Integer(1, upper, distribution="log-uniform"), warm)
+    # The geometric mean places each seed at the center of its bin in log space.
+    reference = propose(
+        Continuous(1, upper + 1, distribution="log-uniform"),
+        [np.sqrt(value * (value + 1)) for value in warm],
+    )
+    assert candidates[: len(warm)] == warm
+    assert len(candidates) == len(reference) == 2 * len(warm)
+    assert candidates[len(warm) :] == [min(int(value), upper) for value in reference[len(warm) :]]
+    assert all(type(value) is int for value in candidates)
+
+
 @pytest.mark.parametrize("kind", ["features", "parameters"])
 @requires_scipy_backend
 def test_scipy_refit_modes(kind):

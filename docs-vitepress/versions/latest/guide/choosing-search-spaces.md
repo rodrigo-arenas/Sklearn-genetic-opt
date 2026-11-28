@@ -237,15 +237,17 @@ Log-unif — best C:     0.7214  ROC-AUC: 0.9973
 - Additive penalties with a known small range (`ccp_alpha` from 0 to 0.05)
 
 :::warning log-uniform requires a strictly positive lower bound
-`Continuous(0.0, 1.0, distribution="log-uniform")` is invalid because `log(0)` is undefined. Use a small positive number as the lower bound: `Continuous(1e-6, 1.0, distribution="log-uniform")`.
+Both `Continuous` and `Integer` require a strictly positive lower bound for `"log-uniform"`. For example, use `Continuous(1e-6, 1.0, distribution="log-uniform")` or `Integer(1, 1000, distribution="log-uniform")`.
 :::
 
 ### Start an integer search at several scales
 
-Use `Integer` to keep every whole number in the range eligible. Give the
-smart initializer a few explicit configurations to evaluate early. This
-example starts a tree search at depths 2, 8, and 32 while allowing any depth
-from 1 through 64 in the rest of the search.
+Use `Integer(1, 64, distribution="log-uniform")` to give comparable sampling
+weight to ranges such as depths 2–3, 4–7, and 8–15. Every whole number from 1
+through 64 remains eligible. Keep the default `"uniform"` when each depth
+should have equal sampling probability. Give the smart initializer a few
+explicit configurations to evaluate early. This example starts a tree search
+at depths 2, 8, and 32.
 
 ```python
 from sklearn.datasets import load_diabetes
@@ -257,7 +259,10 @@ from sklearn_genetic.space import Integer
 X, y = load_diabetes(return_X_y=True)
 search = GASearchCV(
     DecisionTreeRegressor(random_state=19),
-    param_grid={"max_depth": Integer(1, 64), "min_samples_leaf": Integer(1, 20)},
+    param_grid={
+        "max_depth": Integer(1, 64, distribution="log-uniform"),
+        "min_samples_leaf": Integer(1, 20),
+    },
     warm_start_configs=[
         {"max_depth": depth, "min_samples_leaf": 2} for depth in (2, 8, 32)
     ],
@@ -276,6 +281,7 @@ Set `generations` above zero to evolve beyond the initial population.
 Use `Categorical([2, 8, 32])` when those are the only allowed depths.
 See the [warm-start rules](#warm-starting-vs-cold-starting) for duplicate
 configurations and omitted values.
+For a paired example, [compare integer distributions at a fixed budget](../recipes/advanced/compare-integer-distributions).
 
 ---
 

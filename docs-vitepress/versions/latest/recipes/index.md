@@ -84,6 +84,7 @@ Recipes are short, copy-paste ready solutions to specific problems. Each recipe 
 
 | Recipe | What it solves |
 |--------|---------------|
+| [Compare Integer Search Distributions](./advanced/compare-integer-distributions) | Compare uniform and log-uniform sampling at a fixed evaluation budget |
 | [Seed a Search with Known-Good Params](./advanced/warm-start) | `warm_start_configs` to skip cold start |
 | [Stop Early When Fitness Plateaus](./advanced/early-stopping-consecutive) | `ConsecutiveStopping` callback setup |
 | [Stop After a Time Budget](./advanced/time-budget) | `TimerStopping` for wall-clock limits |

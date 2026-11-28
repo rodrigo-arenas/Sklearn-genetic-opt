@@ -1485,6 +1485,66 @@ def test_local_search_preserves_adjacent_large_integer_candidates(fixed_position
     assert search.best_score_ == pytest.approx(2 / 3)
 
 
+@pytest.mark.parametrize(
+    "lower, upper, incumbent, allowed",
+    [(1, 999_999, 9, range(2, 38)), (2**53, 2**53 + 1, 2**53 + 1, (2**53,))],
+    ids=["log-radius", "minimum-integer-step"],
+)
+def test_local_search_refines_log_uniform_integers(lower, upper, incumbent, allowed):
+    from sklearn.dummy import DummyClassifier
+
+    model = GASearchCV(
+        DummyClassifier(),
+        param_grid={"constant": Integer(lower, upper, distribution="log-uniform")},
+        warm_start_configs=[{"constant": incumbent}] * 2,
+        population_initializer="random",
+        population_size=2,
+        generations=0,
+        local_search=True,
+        local_search_steps=1,
+        local_search_radius=0.1,
+        random_state=2,
+        scoring="accuracy",
+        cv=2,
+        n_jobs=1,
+        verbose=False,
+    ).fit(X_train[:40], y_train[:40])
+
+    first, second, refined = [row["constant"] for row in model.cv_results_["params"]]
+    assert first == second == incumbent
+    assert refined in allowed and refined != incumbent
+
+
+def test_deap_crosses_log_uniform_integers_beyond_float_range():
+    from sklearn.dummy import DummyClassifier
+
+    lower, count = 10**400 + 1, 4096
+    upper = lower + count - 1
+    starts = [lower + offset for offset in (0, 1, 7, 63, 1023, count - 1)]
+    model = GASearchCV(
+        DummyClassifier(),
+        param_grid={"constant": Integer(lower, upper, distribution="log-uniform")},
+        warm_start_configs=[{"constant": value} for value in starts],
+        population_size=len(starts),
+        generations=1,
+        crossover_probability=1.0,
+        mutation_probability=0.0,
+        use_cache=False,
+        random_state=4,
+        cv=2,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    ).fit(X_train[:40], y_train[:40])
+
+    proposals = [row["constant"] for row in model.cv_results_["params"]]
+    assert proposals[: len(starts)] == starts
+    children = proposals[len(starts) :]
+    assert len(children) == 2 * len(starts)
+    assert all(type(value) is int and lower <= value <= upper for value in children)
+    assert set(children) - set(starts)
+
+
 def test_local_search_changes_category_between_fixed_numeric_bounds():
     search = GASearchCV(
         DecisionTreeClassifier(random_state=1),

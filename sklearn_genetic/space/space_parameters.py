@@ -14,6 +14,7 @@ class ExtendedEnum(enum.Enum):
 
 class IntegerDistributions(ExtendedEnum):
     uniform = "uniform"
+    log_uniform = "log-uniform"
 
 
 class ContinuousDistributions(ExtendedEnum):

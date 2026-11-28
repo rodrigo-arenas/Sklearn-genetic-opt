@@ -37,9 +37,11 @@ includes every engine, time outside CV, repeated proposals and the raw CSVs.
 ## Domain and budget
 
 Both estimators supply the initial population, including warm starts. The four
-alternative adapters accept finite continuous ranges (linear or log scale),
-unweighted categories and variable integers within int64 with a span below
-`2**52`. Fixed integers retain their value. Feature proposals reach CV as
+alternative adapters accept finite continuous ranges, unweighted categories and
+integer ranges. For variable uniform integers, use bounds within int64 and
+a span below `2**52` to support random initialization and all four backends. [Log-uniform integers](./space#integer)
+use logarithmic coordinates with their own precision limit. Fixed integers
+retain their value. Feature proposals reach CV as
 nonempty masks respecting `max_features`. The [algorithm details](./algorithms#scipy-backend)
 describe the encodings, including SciPy's ordered category bins and CatCMAwM's
 rounded representation for wide integer ranges.
