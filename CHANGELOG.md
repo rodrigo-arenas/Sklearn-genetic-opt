@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- A feature-selection pipeline can impute missing values inside a
+  `ColumnTransformer`. Each branch validates the columns it receives in
+  each fold, including when the selector is used with `refit=False`.
+
 - In DataFrame-preserving feature selection, a selector inside a pipeline can
   return a NumPy array from mixed nullable and categorical columns. It preserves
   large integer IDs and keeps distinct categories such as `None` and `np.nan`

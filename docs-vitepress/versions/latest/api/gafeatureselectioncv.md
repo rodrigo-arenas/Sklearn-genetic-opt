@@ -225,6 +225,11 @@ prediction and scoring. The estimator still validates the selected data.
 For a scikit-learn `Pipeline`, the selector also checks the first active
 step's tag. This lets a step such as `SimpleImputer` handle missing values
 inside each cross-validation fit before passing the data to the classifier.
+If the first preprocessing step is a scikit-learn `ColumnTransformer`, its
+branches handle missing values in the columns selected for each fold. For
+example, one branch can use `SimpleImputer` on nullable numeric columns while
+another applies `PCA` to complete measurements. If a branch receives values it
+cannot handle, candidate evaluation follows `error_score`.
 See the [sparse example with imputation](../tutorials/sparse-feature-selection#impute-missing-values-inside-feature-selection).
 Supervised targets must contain valid values.
 `inverse_transform` preserves these values in the selected columns and

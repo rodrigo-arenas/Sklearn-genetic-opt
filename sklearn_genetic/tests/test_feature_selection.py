@@ -813,6 +813,7 @@ def test_supervised_selection_preserves_supported_nan(backend, refit):
 @pytest.mark.parametrize("layout", ["dense", "csr", "csc"])
 @pytest.mark.parametrize("refit", [False, True])
 def test_feature_selection_passes_missing_values_to_pipeline_imputer(backend, layout, refit):
+    from sklearn.compose import make_column_transformer
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import Pipeline, make_pipeline
@@ -827,7 +828,8 @@ def test_feature_selection_passes_missing_values_to_pipeline_imputer(backend, la
     held_out[::7] = np.nan
     prepared = SimpleImputer(strategy="median")
     if not refit:
-        prepared = Pipeline([("skip", "passthrough"), ("imputer", prepared)])
+        columns = make_column_transformer((prepared, slice(0, None)), sparse_threshold=1.0)
+        prepared = Pipeline([("skip", "passthrough"), ("columns", columns)])
     model = make_pipeline(prepared, LogisticRegression(max_iter=300))
     if layout != "dense":
         train = sparse.csr_matrix(train).asformat(layout)
@@ -869,6 +871,55 @@ def test_feature_selection_passes_missing_values_to_pipeline_imputer(backend, la
         )
         assert selector.score(inputs, y_test) == selector.best_estimator_.score(
             inputs[:, support], y_test
+        )
+
+
+@pytest.mark.parametrize("refit", [False, True])
+def test_column_transformer_imputes_nullable_columns_inside_selector_folds(refit):
+    from sklearn.compose import make_column_selector, make_column_transformer
+    from sklearn.decomposition import PCA
+    from sklearn.impute import SimpleImputer
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    X.iloc[::5, 0] = np.nan
+    X.iloc[2::7, 1] = np.nan
+    X = X.astype({name: "Float64" for name in X.columns[:2]})
+    train, held_out, y_train, _ = train_test_split(X, y, stratify=y, random_state=17)
+    columns = make_column_transformer(
+        (SimpleImputer(), make_column_selector(pattern="sepal")),
+        (PCA(n_components=1), make_column_selector(pattern="petal")),
+    )
+    estimator = make_pipeline(columns, DecisionTreeClassifier(max_depth=2, random_state=17))
+    selector = GAFeatureSelectionCV(
+        estimator,
+        scoring="accuracy",
+        cv=2,
+        preserve_dataframe=True,
+        refit=refit,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    downstream = make_pipeline(SimpleImputer(), DecisionTreeClassifier(random_state=17))
+    pipeline = make_pipeline(selector, downstream).fit(train, y_train)
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(
+            estimator, train.iloc[:, mask], y_train, cv=2, error_score="raise"
+        )
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_array_equal(actual, expected)
+    mask = selector.get_support()
+    reference = clone(downstream).fit(train.iloc[:, mask], y_train)
+    np.testing.assert_array_equal(
+        pipeline.predict(held_out), reference.predict(held_out.iloc[:, mask])
+    )
+    if refit:
+        fitted = clone(estimator).fit(train.iloc[:, mask], y_train)
+        np.testing.assert_array_equal(
+            selector.predict(held_out), fitted.predict(held_out.iloc[:, mask])
         )
 
 
@@ -938,12 +989,33 @@ def test_transform_csc_converts_only_selected_columns(container, custom_transfor
     np.testing.assert_array_equal(data.toarray(), large)
 
 
-def test_transform_csc_still_validates_discarded_columns_and_output_mode():
+@pytest.mark.parametrize(
+    "mode, invalid, message",
+    [("plain", np.nan, "NaN"), ("imputer", np.inf, "infinity"), ("strict_selector", np.nan, "NaN")],
+)
+def test_transform_validates_discarded_columns_and_sparse_output_mode(mode, invalid, message):
+    from sklearn.compose import make_column_transformer
+    from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
 
+    class StrictSelector(GAFeatureSelectionCV):
+        def _more_tags(self):
+            return {**super()._more_tags(), "allow_nan": False}
+
+        def __sklearn_tags__(self):
+            tags = super().__sklearn_tags__()
+            tags.input_tags.allow_nan = False
+            return tags
+
     X, y = load_iris(return_X_y=True)
-    selector = GAFeatureSelectionCV(
-        LogisticRegression(),
+    estimator = LogisticRegression()
+    if mode != "plain":
+        estimator = make_pipeline(
+            make_column_transformer((SimpleImputer(), slice(0, None))), estimator
+        )
+    selector_type = StrictSelector if mode == "strict_selector" else GAFeatureSelectionCV
+    selector = selector_type(
+        estimator,
         cv=2,
         population_size=4,
         generations=0,
@@ -954,9 +1026,10 @@ def test_transform_csc_still_validates_discarded_columns_and_output_mode():
         refit=False,
     ).fit(X, y)
     large = np.tile(X, (80, 1))
-    large[0, np.flatnonzero(~selector.get_support())[0]] = np.nan
-    with pytest.raises(ValueError, match="Input X contains NaN"):
-        selector.transform(sparse.csc_matrix(large))
+    large[0, np.flatnonzero(~selector.get_support())[0]] = invalid
+    for data in (large, sparse.csr_matrix(large), sparse.csc_matrix(large)):
+        with pytest.raises(ValueError, match=message):
+            selector.transform(data)
     selector.set_output(transform="pandas")
     with pytest.raises(ValueError, match="scipy sparse matrix"):
         selector.transform(sparse.csc_matrix(np.tile(X, (80, 1))))

@@ -15,6 +15,7 @@ import pandas as pd
 from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix, issparse
 from sklearn import get_config
 from sklearn.base import clone
+from sklearn.compose import ColumnTransformer
 from sklearn.model_selection import (
     GroupKFold,
     KFold,
@@ -3902,7 +3903,9 @@ class GAFeatureSelectionCV(
             first = _feature_input_estimator(self.estimator)
             if first is not None:
                 inputs = _safe_tags(first)
-                tags["allow_nan"] = tags["allow_nan"] or inputs["allow_nan"]
+                tags["allow_nan"] = (
+                    tags["allow_nan"] or inputs["allow_nan"] or type(first) is ColumnTransformer
+                )
                 input_types = inputs["X_types"]
                 if "2darray" in input_types:
                     text_types = [kind for kind in ("categorical", "string") if kind in input_types]
@@ -3961,7 +3964,10 @@ class GAFeatureSelectionCV(
         target = wrapped.target_tags if final is self.estimator else get_tags(final).target_tags
         # The first pipeline step receives the selected raw values and can
         # impute them before they reach a downstream estimator.
-        tags.input_tags.allow_nan = wrapped.input_tags.allow_nan or inputs.allow_nan
+        # A ColumnTransformer validates values in the branches that receive them.
+        tags.input_tags.allow_nan = (
+            wrapped.input_tags.allow_nan or inputs.allow_nan or type(first) is ColumnTransformer
+        )
         tags.input_tags.sparse = wrapped.input_tags.sparse and not self.preserve_dataframe
         tags.input_tags.categorical = inputs.two_d_array and inputs.categorical
         tags.input_tags.string = inputs.two_d_array and inputs.string
@@ -4039,10 +4045,14 @@ class GAFeatureSelectionCV(
 
     def transform(self, X):
         """Keep the selected features, returning CSR for sparse input."""
+        named_frame = (
+            isinstance(X, pd.DataFrame)
+            and _get_output_config("transform", estimator=self)["dense"] != "default"
+        )
         if (
             getattr(self, "_preserved_dataframe_", False)
             and isinstance(X, pd.DataFrame)
-            and _get_output_config("transform", estimator=self)["dense"] == "default"
+            and not named_frame
         ):
             dtypes = X.dtypes
             if any(getattr(dtype, "na_value", None) is pd.NA for dtype in dtypes) and not all(
@@ -4056,35 +4066,27 @@ class GAFeatureSelectionCV(
                     if getattr(series.dtype, "na_value", None) is pd.NA:
                         values[series.isna().to_numpy(), col] = np.nan
                 return values
+        column_transformer = type(_feature_input_estimator(self.estimator)) is ColumnTransformer
         if (
-            type(X) not in (csc_matrix, csc_array)
-            or X.nnz < _CSC_TRANSFORM_MIN_ENTRIES
-            or type(self) is not GAFeatureSelectionCV
+            type(X) in (csc_matrix, csc_array)
+            and X.nnz >= _CSC_TRANSFORM_MIN_ENTRIES
+            and type(self) is GAFeatureSelectionCV
         ):
-            return _SELECTOR_TRANSFORM(self, X)
+            support = getattr(self, "best_features_", None)
+            if (
+                support is not None
+                and getattr(self._transform, "__func__", None) is SelectorMixin._transform
+                and 2 * np.count_nonzero(support) <= support.size
+            ):
+                # Validate all columns and convert only the selected CSC slice to CSR.
+                finite = "allow-nan" if column_transformer else not _allows_nan(self)
+                reduced = self._transform_validated(X, "csc", finite)
+                return reduced.tocsr() if issparse(reduced) else reduced
 
-        support = getattr(self, "best_features_", None)
-        if (
-            support is None
-            or getattr(self._transform, "__func__", None) is not SelectorMixin._transform
-            or 2 * np.count_nonzero(support) > support.size
-        ):
-            return _SELECTOR_TRANSFORM(self, X)
-
-        # Validate the entire matrix, including the columns that will be
-        # dropped. Keep CSC for column slicing and convert only the result.
-        options = {
-            "dtype": None,
-            "accept_sparse": "csc",
-            "reset": False,
-            _FINITE_CHECK: not _allows_nan(self),
-        }
-        if validate_data is None:
-            X = self._validate_data(X, **options)
-        else:
-            X = validate_data(self, X, **options)
-        reduced = self._transform(X)
-        return reduced.tocsr() if issparse(reduced) else reduced
+        if column_transformer and not named_frame and _allows_nan(self):
+            # SelectorMixin disables every finite check when allow_nan is True.
+            return self._transform_validated(X, "csr", "allow-nan")
+        return _SELECTOR_TRANSFORM(self, X)
 
     def inverse_transform(self, X):
         """Restore original column positions, filling removed columns with zeros.
@@ -4151,10 +4153,13 @@ class GAFeatureSelectionCV(
             return self._transform_dataframe(X)
         # Keep compressed inputs in their existing format for the wrapped estimator.
         finite = "allow-nan" if _allows_nan(self) else True
+        return self._transform_validated(X, ("csr", "csc"), finite)
+
+    def _transform_validated(self, X, accept_sparse, finite):
         options = {
             "reset": False,
             "dtype": None,
-            "accept_sparse": ("csr", "csc"),
+            "accept_sparse": accept_sparse,
             _FINITE_CHECK: finite,
         }
         if validate_data is None:
