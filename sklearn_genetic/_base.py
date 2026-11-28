@@ -275,6 +275,7 @@ class GeneticEstimatorMixin:
             "search_space_exhausted_",
             "feature_names_in_",
             "_preserved_dataframe_",
+            "_object_feature_values_",
             "history",
             "cv_results_",
             "scorer_",

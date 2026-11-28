@@ -191,6 +191,7 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
         ([False, True], "Int64", "category"),
         ([True, True], "Int64", "category"),
         ([True, True], "Int64", "object"),
+        ([True, True], "Int64", "float64"),
         ([True, True], "string", "category"),
     ],
 )
@@ -199,11 +200,12 @@ def test_pipeline_transforms_nullable_and_categorical_columns(mask, nullable_dty
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import OneHotEncoder
 
-    visits = [2**53, 2**53 + 1, None, 4] * 12
+    visits = [2**53, 2**53 + 1, 0 if region_dtype == "float64" else None, 4] * 12
+    regions = [1.0, 2.0, 1.5, 0.0] if region_dtype == "float64" else ["west", None, "east", np.nan]
     X = pd.DataFrame(
         {
             "visits": pd.array(visits, dtype=nullable_dtype),
-            "region": pd.Series(["west", None, "east", np.nan] * 12, dtype=region_dtype),
+            "region": pd.Series(regions * 12, dtype=region_dtype),
         }
     )
     y = np.arange(len(X)) % 3
@@ -238,6 +240,11 @@ def test_pipeline_transforms_nullable_and_categorical_columns(mask, nullable_dty
     )
     with pytest.raises(ValueError, match="feature names should match"):
         pipeline.transform(X.iloc[:, ::-1])
+    if region_dtype == "float64":
+        for invalid, message in [(np.inf, "infinity"), (np.nan, "NaN"), (1j, "Complex data")]:
+            query = X.iloc[-2:].astype({"visits": "int64"}).assign(region=invalid)
+            with pytest.raises(ValueError, match=message):
+                selector.transform(query)
 
 
 @pytest.mark.parametrize(

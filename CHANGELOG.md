@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection keeps exact integer categories alongside floating-point
+  measurements for encoders, including in `ColumnTransformer` and `FeatureUnion`.
+  Single-row predictions use the same representation as training.
+
 - Feature selection preserves distinct string categories such as `"01"` and
   `"1"` for `FeatureUnion` and `ColumnTransformer` branches. A `FeatureUnion`
   can also combine imputed values and missing-value indicators in each fold.

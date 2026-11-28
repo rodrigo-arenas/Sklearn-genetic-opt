@@ -314,17 +314,55 @@ def _nullable_frame_values(frame):
     return values
 
 
-def _parallel_input(X):
-    if _mixed_nullable_frame(X):
-        # Keep names for schema checks without pandas promoting all columns to float.
-        return pd.DataFrame(
-            _nullable_frame_values(X), index=X.index, columns=X.columns, dtype=object
-        )
+def _frame_rounds_integers(frame):
+    dtypes = frame.dtypes.unique()
+    if not any(dtype.kind in "iu" for dtype in dtypes) or not all(
+        dtype.kind in "biuf" and not isinstance(dtype, pd.SparseDtype) for dtype in dtypes
+    ):
+        return False
+    # sklearn can convert nullable numeric columns to float64 to represent NaN.
+    common = (
+        np.result_type(*dtypes)
+        if all(isinstance(d, np.dtype) for d in dtypes)
+        else np.dtype("float64")
+    )
+    if common.kind != "f":
+        return False
+    precision = np.finfo(common).nmant + 1
+    limit = 1 << precision
+    for _, series in frame.items():
+        if series.dtype.kind in "iu" and series.dtype.itemsize * 8 > precision:
+            large = series[(series > limit) | (series < -limit)]
+            if any(int(value) != int(common.type(value)) for value in large):
+                return True
+    return False
+
+
+def _raw_feature_input(X, *, finite):
+    if isinstance(X, pd.DataFrame):
+        mixed_nullable = _mixed_nullable_frame(X)
+        if mixed_nullable or _frame_rounds_integers(X):
+            # Keep names for schema checks without promoting all columns to float.
+            raw = _nullable_frame_values(X)
+            if finite and not mixed_nullable:
+                _check_object_infinity(raw)
+            return pd.DataFrame(raw, index=X.index, columns=X.columns, dtype=object)
     if isinstance(X, (list, tuple)):
         array = np.asarray(X)
         if array.dtype.kind in ("U", "S"):
-            # Rebuild from the input cells to keep numbers next to strings.
             return np.asarray(X, dtype=object)
+        if array.dtype.kind == "f":
+            limit = 1 << (np.finfo(array.dtype).nmant + 1)
+            large = np.abs(array) >= array.dtype.type(limit)
+            if large.any():
+                raw = np.asarray(X, dtype=object)
+                for value, converted in zip(raw[large], array[large], strict=True):
+                    if isinstance(value, Integral) and (
+                        not np.isfinite(converted) or int(value) != int(converted)
+                    ):
+                        if finite:
+                            _check_object_infinity(raw)
+                        return raw
         return array
     return X
 
@@ -3792,9 +3830,13 @@ class GAFeatureSelectionCV(
         if preserve_frame:
             _check_feature_dataframe(X)
         _check_feature_names(self, X, reset=True)
-        parallel_input = not preserve_frame and _has_parallel_preprocessing(self.estimator)
-        if parallel_input:
-            X = _parallel_input(X)
+        checks = _feature_input_checks(self)
+        raw_input = checks["dtype"] is None
+        if y is None and _is_outlier_detector(self.estimator):
+            # Let the wrapped detector decide whether non-finite values are valid.
+            checks[_FINITE_CHECK] = False
+        if raw_input and not preserve_frame:
+            X = _raw_feature_input(X, finite=checks[_FINITE_CHECK])
         # Keep compressed inputs in place; other sparse formats need column slicing.
         sparse_formats = ("csc", "csr")
         if y is None:
@@ -3810,7 +3852,7 @@ class GAFeatureSelectionCV(
                     y,
                     accept_sparse=sparse_formats,
                     multi_output=accepts_matrix,
-                    **_feature_input_checks(self),
+                    **checks,
                 )
             # Preserve the usual column-vector conversion for single-output fits.
             if (
@@ -3826,13 +3868,13 @@ class GAFeatureSelectionCV(
         _check_fit_params_supported(self.estimator, fit_params)
 
         if not preserve_frame and y is None:
-            checks = _feature_input_checks(self)
-            if _is_outlier_detector(self.estimator):
-                # Let the wrapped detector decide whether non-finite values are valid.
-                checks[_FINITE_CHECK] = False
             self.X_ = check_array(X, accept_sparse=sparse_formats, **checks)
 
-        if parallel_input and (y is not None or not _is_outlier_detector(self.estimator)):
+        if (
+            not preserve_frame
+            and _has_parallel_preprocessing(self.estimator)
+            and checks[_FINITE_CHECK]
+        ):
             _check_object_infinity(self.X_)
 
         self.n_features = self.X_.shape[1]
@@ -3974,6 +4016,10 @@ class GAFeatureSelectionCV(
 
         self.best_features_ = self.support_ = best_features
         self._preserved_dataframe_ = bool(preserve_frame)
+        if (raw_input and isinstance(self.X_, np.ndarray) and self.X_.dtype.kind == "O") or (
+            preserve_frame and (_mixed_nullable_frame(self.X_) or _frame_rounds_integers(self.X_))
+        ):
+            self._object_feature_values_ = True
         return self
 
     def _more_tags(self):
@@ -4137,8 +4183,6 @@ class GAFeatureSelectionCV(
         ):
             return _nullable_frame_values(self._transform_dataframe(X))
         composite = _has_parallel_preprocessing(self.estimator)
-        if composite and not named_frame:
-            X = _parallel_input(X)
         if (
             type(X) in (csc_matrix, csc_array)
             and X.nnz >= _CSC_TRANSFORM_MIN_ENTRIES
@@ -4156,9 +4200,18 @@ class GAFeatureSelectionCV(
                 reduced = self._transform_validated(X, "csc", finite)
                 return reduced.tocsr() if issparse(reduced) else reduced
 
-        if composite and not named_frame:
-            # SelectorMixin disables every finite check when allow_nan is True.
-            return self._transform_validated(X, "csr", "allow-nan" if _allows_nan(self) else True)
+        if not named_frame and (
+            composite
+            or (isinstance(X, pd.DataFrame) and getattr(self, "_preserved_dataframe_", False))
+            or getattr(self, "_object_feature_values_", False)
+            or (
+                isinstance(X, (list, tuple, pd.DataFrame))
+                and _feature_input_checks(self)["dtype"] is None
+            )
+        ):
+            allow_nan = _allows_nan(self)
+            finite = "allow-nan" if composite and allow_nan else not allow_nan
+            return self._transform_validated(X, "csr", finite)
         return _SELECTOR_TRANSFORM(self, X)
 
     def inverse_transform(self, X):
@@ -4224,13 +4277,18 @@ class GAFeatureSelectionCV(
             )
         if getattr(self, "_preserved_dataframe_", False):
             return self._transform_dataframe(X)
-        if _has_parallel_preprocessing(self.estimator):
-            X = _parallel_input(X)
         # Keep compressed inputs in their existing format for the wrapped estimator.
         finite = "allow-nan" if _allows_nan(self) else True
         return self._transform_validated(X, ("csr", "csc"), finite)
 
     def _transform_validated(self, X, accept_sparse, finite):
+        force_object = getattr(self, "_object_feature_values_", False)
+        if isinstance(X, (list, tuple, pd.DataFrame)) and (
+            force_object
+            or getattr(self, "_preserved_dataframe_", False)
+            or _feature_input_checks(self)["dtype"] is None
+        ):
+            X = _raw_feature_input(X, finite=finite)
         options = {
             "reset": False,
             "dtype": None,
@@ -4243,6 +4301,9 @@ class GAFeatureSelectionCV(
             X = validate_data(self, X, **options)
         if finite and _has_parallel_preprocessing(self.estimator):
             _check_object_infinity(X)
+        if force_object and isinstance(X, np.ndarray) and X.dtype.kind in "biufUS":
+            # Encoders fitted on object categories also need object values at prediction.
+            X = X.astype(object)
         return self._transform(X)
 
     @available_if(_search_estimator_has("decision_function"))

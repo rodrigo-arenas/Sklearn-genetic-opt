@@ -1044,26 +1044,40 @@ def test_parallel_feature_selection_rejects_numeric_infinity_in_object_inputs():
         selector.fit(X, y)
 
 
-@pytest.mark.parametrize("parallel", ["union", "columns"])
-@pytest.mark.parametrize("layout", ["array", "list", "nullable_frame"])
-def test_parallel_encoders_keep_distinct_numeric_looking_categories(parallel, layout):
+@pytest.mark.parametrize("preprocessing", ["union", "columns", "encoder"])
+@pytest.mark.parametrize(
+    "layout, code_type, base",
+    [
+        ("array", "category", None),
+        ("list", "category", None),
+        ("frame", "category", None),
+        ("list", "int64", 2**53),
+        ("frame", "int64", -(2**53) - 1),
+        ("frame", "uint64", 2**64 - 2),
+        ("frame", "Int64", 2**53),
+    ],
+)
+def test_encoders_keep_distinct_input_categories(preprocessing, layout, code_type, base):
     from sklearn.compose import make_column_transformer
     from sklearn.pipeline import make_union
 
+    codes = ["01", "1"] if base is None else [base, base + 1]
     frame = pd.DataFrame(
         {
-            "code": pd.Categorical(["01", "01", "1", "1"] * 16),
-            "visits": pd.array([1, 2, 1, 2] * 16, dtype="Int64"),
+            "code": pd.array([codes[0], codes[0], codes[1], codes[1]] * 16, dtype=code_type),
+            "visits": pd.array([1, 2, 1, 2] * 16, dtype="Int64" if base is None else "float64"),
         }
     )
     raw = frame.to_numpy(dtype=object)
-    X = {"array": raw, "list": raw.tolist(), "nullable_frame": frame}[layout]
+    X = {"array": raw, "list": raw.tolist(), "frame": frame}[layout]
     y = np.tile([0, 1, 1, 0], 16)
     encoder = OneHotEncoder(sparse_output=False)
-    if parallel == "columns":
+    if preprocessing == "columns":
         prep = make_column_transformer((encoder, [0]), remainder=StandardScaler())
-    else:
+    elif preprocessing == "union":
         prep = make_union(encoder, StandardScaler())
+    else:
+        prep = encoder
     classifier = make_pipeline(prep, DecisionTreeClassifier(random_state=17))
     selector = GAFeatureSelectionCV(
         classifier,
@@ -1081,6 +1095,77 @@ def test_parallel_encoders_keep_distinct_numeric_looking_categories(parallel, la
         np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(selector.predict(X[-8:]), y[-8:])
     np.testing.assert_array_equal(selector.transform(X[-8:]), raw[-8:, selector.get_support()])
+    if base is not None:
+        # The first two rows can be lossless in a floating array even if the
+        # full training matrix contained an ID that needed object storage.
+        for i in (0, 2):
+            np.testing.assert_array_equal(selector.predict(X[i : i + 1]), y[i : i + 1])
+
+
+@pytest.mark.parametrize("layout", ["list", "frame"])
+@pytest.mark.parametrize("invalid, message", [(np.inf, "infinity"), (1j, "Complex data")])
+def test_encoder_projections_validate_numeric_inputs(layout, invalid, message):
+    y = np.tile([0, 1], 12)
+    frame = pd.DataFrame({"code": 2**53 + y, "measurement": y.astype(float)})
+
+    def data(df):
+        return df.to_numpy(dtype=object).tolist() if layout == "list" else df
+
+    selector = GAFeatureSelectionCV(
+        make_pipeline(
+            OneHotEncoder(handle_unknown="ignore"), DecisionTreeClassifier(random_state=0)
+        ),
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(data(frame), y)
+    frame["measurement"] = invalid
+    with pytest.raises(ValueError, match=message):
+        selector.predict(data(frame))
+    if invalid == 1j:
+        with pytest.raises(ValueError, match=message):
+            selector.transform(data(frame))
+    with pytest.raises(ValueError, match=message):
+        selector.fit(data(frame), y)
+
+
+@pytest.mark.parametrize("sparse_frame", [False, True])
+def test_encoder_projection_keeps_lossless_numeric_storage_on_refit(sparse_frame):
+    from sklearn.compose import make_column_transformer
+
+    y = np.tile([0, 1], 12)
+    frame = pd.DataFrame({"id": 2**53 + y, "measurement": y.astype(float)})
+    estimator = make_pipeline(
+        make_column_transformer((StandardScaler(with_mean=False), slice(0, None))),
+        DecisionTreeClassifier(random_state=0),
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(frame, y)
+    assert selector.transform(frame).dtype == object
+    frame["id"] = 2**53 + 2 * y
+    if sparse_frame:
+        frame = frame.astype(
+            {"id": pd.SparseDtype("int64", 0), "measurement": pd.SparseDtype("float64", 0)}
+        )
+    selector.fit(frame, y)
+    result = selector.transform(frame)
+    assert sparse.issparse(result) == sparse_frame
+    assert result.dtype == np.float64
+    expected = frame.to_numpy()[:, selector.get_support()]
+    np.testing.assert_array_equal(result.toarray() if sparse_frame else result, expected)
+    np.testing.assert_array_equal(selector.predict(frame), selector.best_estimator_.predict(result))
 
 
 @pytest.mark.parametrize("container", [sparse.csc_matrix, sparse.csc_array])
