@@ -29,6 +29,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Resuming a DEAP checkpoint that contains only constructor settings starts
+  with an empty score cache, including when the estimator has fitted other data.
+
 - Feature selection with `preserve_dataframe="align_named_columns"` now
   aligns fixed column names after identity `FunctionTransformer` steps,
   including nested pipelines and identity settings selected by an inner search.

@@ -654,9 +654,9 @@ def test_numpy_unsigned_search_counts_match_python_integers(task, engine, initia
 
 
 @pytest.mark.parametrize("task", ["parameters", "features"])
-@pytest.mark.parametrize("saved_generations", [0, -1])
+@pytest.mark.parametrize("saved_generations,previous_fit", [(0, False), (0, True), (-1, False)])
 def test_deap_validates_the_generation_count_restored_from_checkpoint(
-    task, saved_generations, tmp_path, monkeypatch
+    task, saved_generations, previous_fit, tmp_path, monkeypatch
 ):
     from sklearn_genetic import genetic_search
 
@@ -665,7 +665,10 @@ def test_deap_validates_the_generation_count_restored_from_checkpoint(
         pickle.dumps({"estimator_state": {"generations": saved_generations}, "logbook": None})
     )
     X, y = load_iris(return_X_y=True)
-    model = search(task).set_params(generations="value replaced by checkpoint")
+    model = search(task, generations=0)
+    if previous_fit:
+        model.fit(X, np.random.RandomState(33).permutation(y))
+    model.set_params(generations="value replaced by checkpoint")
 
     if saved_generations == 0:
         model.fit(X, y, callbacks=checkpoint)

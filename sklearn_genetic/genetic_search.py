@@ -1320,6 +1320,8 @@ def _restore_legacy_checkpoint(estimator, checkpoint):
     state = checkpoint["estimator_state"]
     if state.get("ensemble_sample_weight", False) != estimator.ensemble_sample_weight:
         raise ValueError("Checkpoint uses a different ensemble_sample_weight setting")
+    # A constructor-only snapshot carries no scores from the current fit.
+    estimator.fitness_cache = {}
     estimator._update_saved_attributes(state)
     if "final_selection_cv" in state:
         estimator._explicit_finalist_cv = state["final_selection_cv"]
