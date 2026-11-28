@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection passes dense multilabel indicators to stacking classifiers,
+  including inside pipelines and when selecting features with `refit=False`.
+
 - Feature selection supports categorical encoders and sparse imputation inside
   stacking classifiers and regressors. A final encoder can also receive exact
   category codes when the stack uses `passthrough=True`.

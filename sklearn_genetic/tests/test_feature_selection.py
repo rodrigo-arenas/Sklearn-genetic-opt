@@ -529,6 +529,52 @@ def test_outlier_selection_accepts_array_like_without_target(as_dataframe, encod
         )
 
 
+@pytest.mark.parametrize("refit", [False, True])
+def test_stacking_classifier_receives_multilabel_indicators(refit):
+    from sklearn.ensemble import StackingClassifier
+    from sklearn.multiclass import OneVsRestClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    X, _ = load_iris(return_X_y=True)
+    y = np.column_stack((X[:, 0] > 5.8, X[:, 2] > 3.8)).astype(int)
+    train, test = train_test_split(np.arange(len(X)), random_state=11)
+    tree = DecisionTreeClassifier(max_depth=3, random_state=11)
+    stack = StackingClassifier(
+        [("one_vs_rest", OneVsRestClassifier(LogisticRegression())), ("tree", tree)],
+        final_estimator=tree,
+        cv=2,
+    )
+    estimator = make_pipeline(StandardScaler(), stack)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+        refit=refit,
+    ).fit(X[train], y[train])
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(
+            estimator, X[train][:, mask], y[train], cv=2, error_score="raise"
+        )
+        observed = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_allclose(observed, expected)
+    mask = selector.get_support()
+    np.testing.assert_array_equal(selector.transform(X[test]), X[test][:, mask])
+    if refit:
+        native = clone(estimator).fit(X[train][:, mask], y[train])
+        np.testing.assert_array_equal(selector.predict(X[test]), native.predict(X[test][:, mask]))
+        np.testing.assert_allclose(
+            selector.predict_proba(X[test]), native.predict_proba(X[test][:, mask])
+        )
+    else:
+        assert not hasattr(selector, "predict")
+
+
 @pytest.mark.parametrize("kind", ["regression", "multilabel", "wrapped_regression"])
 def test_feature_selection_preserves_multioutput_targets(kind):
     X, iris_class = load_iris(return_X_y=True)

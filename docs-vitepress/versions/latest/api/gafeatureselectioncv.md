@@ -185,6 +185,12 @@ outputs using a scorer that returns one value per fold. With `cv=None` or an
 integer, multi-output regression and multilabel classification use `KFold`.
 See the [multi-output regression example](../examples/multi-output-feature-selection).
 
+A `StackingClassifier` can receive a dense binary target matrix with one
+column per label. Choose base classifiers and a final classifier that accept
+multilabel targets, such as decision trees. The selector preserves the label
+columns for each training fold and for the final refit. With `refit=False`,
+the same target matrix can guide feature selection for a downstream classifier.
+
 `TransformedTargetRegressor` fits its target transformation on each training fold.
 The selector preserves the original shape of `y`, including `(n_samples, 1)`.
 A target transformer such as `PCA(n_components=1)` can reduce several outputs

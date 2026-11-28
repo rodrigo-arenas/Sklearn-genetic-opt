@@ -101,6 +101,7 @@ def _default_outlier_scorer(estimator, X, y=None, sample_weight=None):
 
 from sklearn.feature_selection import SelectorMixin
 from sklearn.utils import _safe_indexing, check_array, check_X_y, check_random_state
+from sklearn.utils.multiclass import is_multilabel
 from sklearn.utils._set_output import _get_output_config
 from sklearn.utils.metadata_routing import (
     MetadataRequest,
@@ -238,8 +239,11 @@ class _SparseTargetRows:
         return self.rows[index]
 
 
-def _feature_target_format(estimator):
+def _feature_target_format(estimator, y):
     estimator = _feature_target_estimator(estimator)
+    if type(estimator) is StackingClassifier and not issparse(y) and is_multilabel(y):
+        # The stack encodes each label separately before it fits the base and final classifiers.
+        return True, False
     if type(estimator) is TransformedTargetRegressor:
         # The target transformer can reduce the output count. The wrapper
         # restores the original rank, even for a single-column target.
@@ -4060,7 +4064,7 @@ class GAFeatureSelectionCV(
         if y is None:
             self.X_, self.y_ = X, None
         else:
-            accepts_matrix, matrix_required = _feature_target_format(self.estimator)
+            accepts_matrix, matrix_required = _feature_target_format(self.estimator, y)
             if preserve_frame:
                 self.X_, self.y_ = X, _check_y(y, multi_output=accepts_matrix, estimator=self)
                 check_consistent_length(self.X_, self.y_)
