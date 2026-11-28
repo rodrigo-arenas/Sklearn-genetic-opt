@@ -10,6 +10,9 @@ for upgrade guidance and links to the API examples.
 - A fitted feature selector keeps its input validation and category handling
   when `set_params` changes the estimator for the next fit.
 
+- Feature selection supports encoders and imputers configured by a nested
+  grid, randomized or genetic hyperparameter search.
+
 - Genetic feature selection preserves categories and sparse missing entries for
   preprocessing inside bagging classifiers and regressors. Bagging regressors
   can also select features for multiple regression targets.

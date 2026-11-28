@@ -229,6 +229,21 @@ For example, `MultiOutputRegressor(make_pipeline(SimpleImputer(), Ridge()))`
 fits its imputers on the selected training columns. A base pipeline starting
 with `OneHotEncoder` can receive string categories directly.
 
+Use `GridSearchCV`, `RandomizedSearchCV` or `GASearchCV` as the selector's
+estimator to tune preprocessing on each candidate feature subset. For example,
+`GridSearchCV(pipe, {"prep": [SimpleImputer()], "model__C": [0.1, 1]}, cv=3)`
+replaces a `"passthrough"` step named `prep` and tunes the logistic regression
+step named `model`. Each imputer learns from its inner training fold. For
+named columns, use `preserve_dataframe=True` with column selectors that adapt
+to the feature subset.
+
+Encoders can distinguish category codes such as `"01"` and `"1"`. In a fixed
+numeric pipeline, fitting on an object array of integer IDs preserves values
+that float64 would round. Object arrays mixing integers and floats use the
+usual float64 conversion. A pipeline fitted on floating-point data keeps its
+floating-point dtype when predicting on numeric object arrays. Inspecting a
+randomized search leaves its custom sampling distributions untouched.
+
 With `VotingClassifier` and `VotingRegressor`, each active learner receives
 the same selected columns. A pipeline with an encoder can distinguish category
 codes such as `"01"` and `"1"` even when another learner converts them to numbers.

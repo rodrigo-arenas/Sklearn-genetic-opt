@@ -16,9 +16,10 @@ from sklearn.base import (
 from sklearn.datasets import load_iris, load_diabetes
 from sklearn.exceptions import DataConversionWarning, FitFailedWarning, NotFittedError
 from sklearn.linear_model import SGDClassifier
-from sklearn.ensemble import IsolationForest
+from sklearn.ensemble import IsolationForest, VotingClassifier
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.model_selection import (
+    GridSearchCV,
     GroupKFold,
     StratifiedKFold,
     cross_val_score,
@@ -637,6 +638,9 @@ def test_feature_selection_preserves_multioutput_targets(kind):
         "calibrated",
         "fixed",
         "tuned",
+        "grid",
+        "randomized",
+        "genetic",
     ],
 )
 @pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
@@ -645,7 +649,11 @@ def test_meta_estimators_receive_raw_features(wrapper, raw):
     from sklearn.compose import TransformedTargetRegressor
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
-    from sklearn.model_selection import FixedThresholdClassifier, TunedThresholdClassifierCV
+    from sklearn.model_selection import (
+        FixedThresholdClassifier,
+        RandomizedSearchCV,
+        TunedThresholdClassifierCV,
+    )
     from sklearn.multiclass import OneVsRestClassifier, OutputCodeClassifier
     from sklearn.multioutput import MultiOutputClassifier
 
@@ -676,6 +684,28 @@ def test_meta_estimators_receive_raw_features(wrapper, raw):
         estimator = OneVsRestClassifier(classifier)
     elif wrapper == "output_code":
         estimator = OutputCodeClassifier(classifier, random_state=11)
+    elif wrapper in ("grid", "randomized"):
+        # The search supplies its first transformer through the candidate parameters.
+        template = Pipeline([("prep", "passthrough"), ("model", LogisticRegression())])
+        candidates = {"prep": [make_pipeline(prep)], "model__C": [0.5, 1.0]}
+        if wrapper == "grid":
+            estimator = GridSearchCV(template, candidates, cv=2, error_score="raise")
+        else:
+            estimator = RandomizedSearchCV(
+                template, candidates, n_iter=2, cv=2, random_state=11, error_score="raise"
+            )
+    elif wrapper == "genetic":
+        estimator = GASearchCV(
+            classifier,
+            param_grid={"logisticregression__C": Integer(1, 2)},
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            verbose=False,
+            error_score="raise",
+        )
     elif wrapper == "calibrated":
         estimator = CalibratedClassifierCV(classifier, cv=2)
     else:
@@ -709,6 +739,210 @@ def test_meta_estimators_receive_raw_features(wrapper, raw):
         np.testing.assert_allclose(
             selector.predict_proba(X[test]), native.predict_proba(X[test][:, mask])
         )
+
+
+def _fit_small_feature_selector(estimator, X, y, *, max_features=2):
+    return GAFeatureSelectionCV(
+        estimator,
+        population_size=4,
+        generations=0,
+        max_features=max_features,
+        cv=2,
+        random_state=11,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    ).fit(X, y)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "skip_first",
+        "impute_nan",
+        "replace_parent",
+        "replace_steps",
+        "nested_identity",
+        "unsorted_numeric_categories",
+        "configured_identity",
+        "reset_bagging",
+    ],
+)
+def test_inner_grid_changes_preprocessor_input_requirements(replacement):
+    from sklearn.ensemble import BaggingClassifier
+    from sklearn.impute import SimpleImputer
+
+    X, y = load_iris(return_X_y=True)
+    tree = DecisionTreeClassifier(random_state=11)
+    if replacement == "skip_first":
+        X = np.where(X < 3, "low", "high")
+        template = make_pipeline(StandardScaler(), OneHotEncoder(handle_unknown="ignore"), tree)
+        params = {"standardscaler": [None]}
+    elif replacement == "unsorted_numeric_categories":
+        X = np.where(X < 3, 2, 1).astype(object)
+        template = Pipeline([("prep", "passthrough"), ("tree", tree)])
+        params = {"prep": [make_pipeline(OneHotEncoder(categories=[[2, 1]]))]}
+    elif replacement == "reset_bagging":
+        from sklearn.linear_model import LogisticRegression
+
+        X[::5, :] = np.nan
+        template = BaggingClassifier(LogisticRegression(), n_estimators=2, random_state=11)
+        params = {"estimator": [None]}
+    elif replacement == "impute_nan":
+        X[::5, :] = np.nan
+        template = make_pipeline(SimpleImputer(missing_values=0), tree)
+        params = {"simpleimputer__missing_values": [np.nan]}
+    else:
+        X = np.where(X < 3, "low", "high")
+        prep = make_pipeline(OneHotEncoder(handle_unknown="ignore"))
+        if replacement == "replace_parent":
+            template = BaggingClassifier(n_estimators=2, random_state=11)
+            params = {
+                "estimator": [Pipeline([("prep", "passthrough"), ("tree", tree)])],
+                "estimator__prep": [prep],
+            }
+        elif replacement == "replace_steps":
+            template = make_pipeline(StandardScaler(), tree)
+            params = {"steps": [[("prep", prep), ("tree", tree)]]}
+        elif replacement == "configured_identity":
+            template = Pipeline(
+                [("identity", FunctionTransformer()), ("prep", prep), ("tree", tree)]
+            )
+            params = {"identity__func": [None], "identity__validate": [False]}
+        else:
+            inner = Pipeline([("optional", StandardScaler())])
+            template = Pipeline([("inner", inner), ("prep", prep), ("tree", tree)])
+            params = {"inner__optional": [None], "tree__max_depth": [2, 3]}
+    search = GridSearchCV(template, params, cv=2, error_score="raise")
+    selector = _fit_small_feature_selector(search, X[:-8], y[:-8], max_features=1)
+    mask = selector.get_support()
+    expected = clone(selector.estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_array_equal(selector.predict(X[-8:]), expected.predict(X[-8:, mask]))
+
+
+def test_numeric_feature_selector_predicts_from_numeric_text():
+    X, y = load_iris(return_X_y=True)
+    selector = _fit_small_feature_selector(DecisionTreeRegressor(random_state=11), X[:-8], y[:-8])
+    native = selector.best_estimator_
+    for held_out in (X[-8:].astype(str), X[-8:].astype(str).tolist()):
+        np.testing.assert_array_equal(
+            selector.predict(held_out),
+            native.predict(np.asarray(held_out)[:, selector.get_support()]),
+        )
+
+
+def test_inspecting_nested_search_preserves_frozen_estimator():
+    FrozenEstimator = pytest.importorskip("sklearn.frozen").FrozenEstimator
+
+    X, y = load_iris(return_X_y=True)
+    original = DecisionTreeClassifier(max_depth=1, random_state=11).fit(X, y)
+    alternative = DecisionTreeClassifier(max_depth=3, random_state=11).fit(X, y)
+    template = FrozenEstimator(original)
+    search = GridSearchCV(
+        make_pipeline(template),
+        {"frozenestimator__estimator": [FrozenEstimator(alternative)]},
+        cv=2,
+    )
+    selector = GAFeatureSelectionCV(search)
+    assert is_classifier(clone(selector))
+    assert template.estimator is original
+
+
+@pytest.mark.parametrize("train_objects", [False, True])
+def test_numeric_search_preserves_integer_feature_ids(train_objects):
+    from sklearn.linear_model import Ridge
+
+    y = np.tile([0, 1], 32)
+    X = np.column_stack([y + 2**53, y + 2**53])
+    model = make_pipeline(FunctionTransformer(lambda values: values % 2), Ridge())
+    train = X[:-8].astype(object) if train_objects else X[:-8]
+    search = GridSearchCV(model, {"ridge__alpha": [1, 2]}, cv=2, error_score="raise")
+    selector = _fit_small_feature_selector(search, train, y[:-8])
+    mask = selector.get_support()
+    expected = clone(selector.estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(
+        selector.predict(X[-8:].astype(object)), expected.predict(X[-8:, mask])
+    )
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "fixed",
+        "numeric_steps",
+        "stack_final",
+        "bagging",
+        "voting",
+        "stack_passthrough",
+        "mixed",
+        "small_int",
+        "boolean",
+    ],
+)
+def test_numeric_search_preserves_object_array_conversion(layout):
+    from sklearn.ensemble import BaggingRegressor, StackingRegressor, VotingRegressor
+    from sklearn.linear_model import Ridge
+
+    X, y = load_iris(return_X_y=True)
+    train = X.astype(object)
+    if layout == "mixed":
+        train[:, 1] = np.arange(len(y)) + 2**53
+        X = train.astype(float)
+    func = np.log1p
+    if layout in ("small_int", "boolean"):
+        values = X.astype(int) + 2 if layout == "small_int" else X > 3
+        X, train = values.astype(float), values.astype(object)
+        func = np.reciprocal if layout == "small_int" else np.negative
+        y = func(X[:, 0])
+    numeric = make_pipeline(FunctionTransformer(func), Ridge())
+    stack = StackingRegressor([("base", numeric)], cv=2)
+    model, grid = {
+        "numeric_steps": (
+            Pipeline([("prep", "passthrough"), ("model", Ridge())]),
+            {"prep": [FunctionTransformer(np.log1p), FunctionTransformer(np.sqrt)]},
+        ),
+        "stack_final": (stack, {"final_estimator": [Ridge(alpha=1), Ridge(alpha=2)]}),
+        "stack_passthrough": (stack, {"passthrough": [False, True]}),
+        "bagging": (
+            BaggingRegressor(numeric, n_estimators=2, random_state=11),
+            {"estimator__ridge__alpha": [1, 2]},
+        ),
+        "voting": (VotingRegressor([("base", numeric)]), {"base__ridge__alpha": [1, 2]}),
+    }.get(layout, (numeric, {"ridge__alpha": [1, 2]}))
+    search = GridSearchCV(model, grid, cv=2, error_score="raise")
+    selector = _fit_small_feature_selector(search, train[:-8], y[:-8])
+    mask = selector.get_support()
+    expected = clone(selector.estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(selector.predict(train[-8:]), expected.predict(X[-8:, mask]))
+    if layout == "small_int":
+        batch = train[-8:].copy()
+        batch[0] = 2**53 + 1
+        np.testing.assert_allclose(selector.predict(batch)[1:], expected.predict(X[-7:, mask]))
+
+
+def test_random_preprocessing_distribution_accepts_numeric_object_rows():
+    from sklearn.linear_model import Ridge
+    from sklearn.model_selection import RandomizedSearchCV
+
+    class NumericStep:
+        def rvs(self, random_state=None):
+            return make_pipeline(FunctionTransformer(np.log1p))
+
+    X, y = load_iris(return_X_y=True)
+    model = RandomizedSearchCV(
+        Pipeline([("prep", "passthrough"), ("model", Ridge())]),
+        {"prep": NumericStep()},
+        n_iter=1,
+        random_state=0,
+        cv=2,
+        error_score="raise",
+    )
+    selector = _fit_small_feature_selector(model, X[:-8].astype(object), y[:-8])
+    mask = selector.get_support()
+    expected = clone(model).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(
+        selector.predict(X[-8:].astype(object)), expected.predict(X[-8:, mask])
+    )
 
 
 @pytest.mark.parametrize("columns, bagged", [(1, False), (2, False), (2, True)])
@@ -1190,12 +1424,29 @@ def test_feature_union_combines_imputation_and_missing_indicators_inside_folds(a
     np.testing.assert_allclose(selector.predict(X[-12:]), reference.predict(X[-12:, mask]))
 
 
-@pytest.mark.parametrize("members", [None, [None], [("pending", Pipeline(steps=None))]])
-def test_unconfigured_voting_selector_can_be_inspected_before_fit(members):
-    from sklearn.ensemble import VotingClassifier
-
+@pytest.mark.parametrize(
+    "model",
+    [
+        VotingClassifier(None),
+        VotingClassifier([None]),
+        VotingClassifier([("pending", Pipeline(steps=None))]),
+        GridSearchCV(
+            make_pipeline("passthrough", DecisionTreeClassifier()),
+            {"passthrough": np.array(None, dtype=object)},
+            cv=2,
+        ),
+        GridSearchCV(
+            make_pipeline("passthrough", DecisionTreeClassifier()),
+            {"passthrough": [123]},
+            cv=2,
+            error_score="raise",
+        ),
+    ],
+    ids=["empty_voting", "invalid_member", "pending_pipeline", "invalid_grid", "invalid_step"],
+)
+def test_unconfigured_feature_selector_can_be_inspected_before_fit(model):
     selector = GAFeatureSelectionCV(
-        VotingClassifier(members),
+        model,
         cv=2,
         population_size=4,
         generations=0,
@@ -1326,8 +1577,12 @@ def test_invalid_stacking_passthrough_reports_parameter_error():
         selector.fit(*load_iris(return_X_y=True))
 
 
-@pytest.mark.parametrize("train_list", [False, True])
-def test_stacking_passthrough_keeps_prediction_categories_with_text_lists(train_list):
+@pytest.mark.parametrize(
+    "train_list, tune_passthrough", [(False, False), (True, False), (True, True)]
+)
+def test_stacking_passthrough_keeps_prediction_categories_with_text_lists(
+    train_list, tune_passthrough
+):
     from sklearn.ensemble import StackingClassifier
     from sklearn.linear_model import LogisticRegression
 
@@ -1341,6 +1596,16 @@ def test_stacking_passthrough_keeps_prediction_categories_with_text_lists(train_
         passthrough=True,
         cv=2,
     )
+    if tune_passthrough:
+        estimator = GridSearchCV(
+            estimator.set_params(passthrough=False, final_estimator=None),
+            {
+                "passthrough": [True],
+                "final_estimator": [make_pipeline(encoder, LogisticRegression())],
+            },
+            cv=2,
+            error_score="raise",
+        )
     train = features[:-8].tolist() if train_list else features[:-8]
     selector = GAFeatureSelectionCV(
         estimator,

@@ -28,10 +28,12 @@ from sklearn.ensemble import (
 )
 from sklearn.model_selection import (
     FixedThresholdClassifier,
+    GridSearchCV,
     GroupKFold,
     KFold,
     TunedThresholdClassifierCV,
     PredefinedSplit,
+    RandomizedSearchCV,
     StratifiedKFold,
     check_cv,
     cross_validate,
@@ -284,28 +286,30 @@ def _has_named_steps(steps):
     )
 
 
+def _raw_estimator_parameter(estimator):
+    if type(estimator) is TransformedTargetRegressor:
+        return "regressor"
+    if type(estimator) in (
+        BaggingClassifier,
+        BaggingRegressor,
+        CalibratedClassifierCV,
+        FixedThresholdClassifier,
+        MultiOutputClassifier,
+        MultiOutputRegressor,
+        OneVsRestClassifier,
+        OutputCodeClassifier,
+        TunedThresholdClassifierCV,
+    ):
+        return "estimator"
+    return None
+
+
 def _feature_pipeline_step(estimator, *, last=False):
     """Find the raw feature consumer or the estimator that handles the target."""
     if not last:
-        # These meta-estimators pass raw X to their configured regressors or classifiers.
-        if type(estimator) is TransformedTargetRegressor and estimator.regressor is not None:
-            return _feature_pipeline_step(estimator.regressor)
-        if (
-            type(estimator)
-            in (
-                BaggingClassifier,
-                BaggingRegressor,
-                CalibratedClassifierCV,
-                FixedThresholdClassifier,
-                MultiOutputClassifier,
-                MultiOutputRegressor,
-                OneVsRestClassifier,
-                OutputCodeClassifier,
-                TunedThresholdClassifierCV,
-            )
-            and estimator.estimator is not None
-        ):
-            return _feature_pipeline_step(estimator.estimator)
+        parameter = _raw_estimator_parameter(estimator)
+        if parameter is not None and (base := getattr(estimator, parameter)) is not None:
+            return _feature_pipeline_step(base)
     if type(estimator) is not Pipeline or not _has_named_steps(estimator.steps):
         return estimator
     steps = reversed(estimator.steps) if last else estimator.steps
@@ -356,10 +360,166 @@ def _check_feature_selection_input(estimator):
         )
 
 
+def _feature_choices(grid, name, default):
+    values = grid.get(name, (default,))
+    if isinstance(values, Categorical):
+        return values.choices
+    if isinstance(values, (tuple, list)) or (isinstance(values, np.ndarray) and values.ndim == 1):
+        return values
+    # An arbitrary distribution belongs to RandomizedSearchCV. Never draw it to inspect tags.
+    return None
+
+
+def _component_grid(grid, name):
+    prefix = name + "__"
+    return {key[len(prefix) :]: value for key, value in grid.items() if key.startswith(prefix)}
+
+
+def _component_support(name, default, grid, supports, *, allow_drop=False, default_model=None):
+    choices = _feature_choices(grid, name, default)
+    if choices is None:
+        return True
+    nested = _component_grid(grid, name)
+    for choice in choices:
+        if choice is None and default_model is not None:
+            choice = default_model()
+        if isinstance(choice, str) and choice == "drop":
+            if allow_drop:
+                return True
+        elif choice is not None and _candidate_feature_support(choice, nested, supports):
+            return True
+    return False
+
+
+def _ensemble_candidate_support(estimator, grid, supports):
+    layouts = _feature_choices(grid, "estimators", estimator.estimators)
+    if layouts is None:
+        return True
+    if type(estimator) in (StackingClassifier, StackingRegressor):
+        flags = _feature_choices(grid, "passthrough", estimator.passthrough)
+        could_pass = flags is None or any(isinstance(v, (bool, np.bool_)) and v for v in flags)
+        if could_pass and supports is _concatenates_stack_predictions:
+            return True
+        if (
+            could_pass
+            and supports is not _feature_step_allows_nan
+            and _component_support("final_estimator", estimator.final_estimator, grid, supports)
+        ):
+            return True
+    require_all = supports is _feature_step_allows_nan
+    for members in layouts:
+        if not _has_named_steps(members) or not members:
+            continue
+        capabilities = (
+            _component_support(name, member, grid, supports, allow_drop=require_all)
+            for name, member in members
+        )
+        if (all if require_all else any)(capabilities):
+            return True
+    return False
+
+
+def _pipeline_candidate_support(estimator, grid, supports):
+    """Return whether an input consumer supports X or a layout passes X through unchanged."""
+    layouts = _feature_choices(grid, "steps", estimator.steps)
+    if layouts is None:
+        return True, False
+    can_bypass = False
+    for steps in layouts:
+        if not _has_named_steps(steps):
+            continue
+        for name, step in steps:
+            choices = _feature_choices(grid, name, step)
+            if choices is None:
+                return True, False
+            nested = _component_grid(grid, name)
+            bypass = False
+            for choice in choices:
+                if choice is None or isinstance(choice, str):
+                    bypass = True
+                elif type(choice) is Pipeline:
+                    matched, passthrough = _pipeline_candidate_support(choice, nested, supports)
+                    if matched:
+                        return True, False
+                    bypass |= passthrough
+                elif type(choice) is FunctionTransformer:
+                    funcs = _feature_choices(nested, "func", choice.func)
+                    checks = _feature_choices(nested, "validate", choice.validate)
+                    if funcs is None or checks is None:
+                        return True, False
+                    if any(func is None for func in funcs) and any(
+                        isinstance(flag, (bool, np.bool_)) and not flag for flag in checks
+                    ):
+                        bypass = True
+                    if (
+                        any(func is not None for func in funcs)
+                        or any(isinstance(flag, (bool, np.bool_)) and flag for flag in checks)
+                    ) and _candidate_feature_support(choice, nested, supports):
+                        return True, False
+                elif _candidate_feature_support(choice, nested, supports):
+                    return True, False
+            if not bypass:
+                break
+        else:
+            can_bypass = True
+    return False, can_bypass
+
+
+def _candidate_feature_support(estimator, grid, supports):
+    if not hasattr(estimator, "fit"):
+        # An invalid candidate is diagnosed by the inner search during fitting.
+        return True
+    if not grid:
+        return supports(estimator)
+    if type(estimator) is Pipeline:
+        matched, passthrough = _pipeline_candidate_support(estimator, grid, supports)
+        return matched or (passthrough and supports(None))
+    if type(estimator) in _FEATURE_ENSEMBLES:
+        return _ensemble_candidate_support(estimator, grid, supports)
+    parameter = _raw_estimator_parameter(estimator)
+    if parameter is not None:
+        default = getattr(estimator, parameter)
+        if default is not None or parameter in grid:
+            default_model = (
+                type(estimator)
+                if type(estimator)
+                in (
+                    BaggingClassifier,
+                    BaggingRegressor,
+                    CalibratedClassifierCV,
+                    TransformedTargetRegressor,
+                )
+                else None
+            )
+            return _component_support(
+                parameter, default, grid, supports, default_model=default_model
+            )
+    # Missing-value conventions can be supplied by a candidate or a distribution.
+    if "missing_values" in grid and supports is _feature_step_allows_nan:
+        return True
+    return supports(estimator)
+
+
+def _search_feature_support(search, supports, *, concrete_only=False):
+    # Read input-facing parameter paths without expanding the grid or mutating a fitted estimator.
+    space = search.param_distributions if type(search) is RandomizedSearchCV else search.param_grid
+    grids = space if isinstance(space, (tuple, list)) else (space,)
+    for grid in grids:
+        if not isinstance(grid, dict) or not all(isinstance(name, str) for name in grid):
+            grid = {}
+        elif concrete_only:
+            grid = {name: value for name, value in grid.items() if not hasattr(value, "rvs")}
+        if _candidate_feature_support(search.estimator, grid, supports):
+            return True
+    return False
+
+
 def _feature_step_allows_nan(estimator, *, in_union=False):
     first = _feature_pipeline_step(estimator)
     if isinstance(first, str):
         return first in ("drop", "passthrough")
+    if type(first) in _FEATURE_SEARCHES:
+        return _search_feature_support(first, _feature_step_allows_nan)
     if first is None or type(first) is ColumnTransformer:
         return True
     if type(first) in _FEATURE_ENSEMBLES:
@@ -397,6 +557,8 @@ def _stack_passthrough(estimator):
 
 def _concatenates_stack_predictions(estimator):
     first = _feature_pipeline_step(estimator)
+    if type(first) in _FEATURE_SEARCHES:
+        return _search_feature_support(first, _concatenates_stack_predictions)
     return _stack_passthrough(first) or (
         type(first) in _FEATURE_ENSEMBLES
         and any(_concatenates_stack_predictions(member) for member in _ensemble_members(first))
@@ -413,6 +575,10 @@ def _has_parallel_preprocessing(estimator, *, ensemble_member=False):
         if members and _stack_passthrough(first) and hasattr(final, "fit"):
             members.append(final)
         return any(_has_parallel_preprocessing(member, ensemble_member=True) for member in members)
+    if type(first) in _FEATURE_SEARCHES:
+        return _search_feature_support(
+            first, lambda model: _has_parallel_preprocessing(model, ensemble_member=True)
+        )
     return type(first) in (ColumnTransformer, FeatureUnion) or (
         ensemble_member and first is not None and _feature_input_capabilities(first)[0]
     )
@@ -435,6 +601,12 @@ def _nullable_frame_values(frame):
     return values
 
 
+def _integer_values_round(values, float_dtype):
+    limit = 1 << (np.finfo(float_dtype).nmant + 1)
+    large = values[(values > limit) | (values < -limit)]
+    return any(int(value) != int(float_dtype.type(value)) for value in large)
+
+
 def _frame_rounds_integers(frame):
     dtypes = frame.dtypes.unique()
     if (
@@ -454,12 +626,10 @@ def _frame_rounds_integers(frame):
     if common.kind != "f":
         return False
     precision = np.finfo(common).nmant + 1
-    limit = 1 << precision
     for _, series in frame.items():
         dtype = getattr(series.dtype, "subtype", series.dtype)
         if dtype.kind in "iu" and dtype.itemsize * 8 > precision:
-            large = series[(series > limit) | (series < -limit)]
-            if any(int(value) != int(common.type(value)) for value in large):
+            if _integer_values_round(series, common):
                 return True
     return False
 
@@ -506,6 +676,36 @@ def _raw_feature_input(X, *, finite, stack_passthrough):
                         return raw
         return array
     return X
+
+
+def _numeric_search_input(X, estimator, *, raw, finite, fitted_dtype=None):
+    if not isinstance(X, np.ndarray) or X.ndim != 2 or X.dtype.kind != "O":
+        return None
+    search = _feature_pipeline_step(estimator)
+    if type(search) not in _FEATURE_SEARCHES or (raw and type(search) is not RandomizedSearchCV):
+        return None
+    kind = pd.api.types.infer_dtype(X.ravel(), skipna=False)
+    if kind not in ("integer", "floating", "mixed-integer-float", "boolean"):
+        return None
+    if raw and _search_feature_support(
+        search,
+        lambda model: _has_parallel_preprocessing(model, ensemble_member=True),
+        concrete_only=True,
+    ):
+        return None
+    if fitted_dtype is not None and fitted_dtype.kind == "f":
+        # A new row must not change the arithmetic a fitted numeric pipeline uses for other rows.
+        return X.astype(fitted_dtype)
+    if kind == "integer":
+        integers = _raw_feature_input(X.tolist(), finite=finite, stack_passthrough=False)
+        if (
+            integers.dtype.kind == "O"
+            or (fitted_dtype is not None and fitted_dtype.kind in "iu")
+            or _integer_values_round(integers, np.dtype("float64"))
+        ):
+            return integers
+    # Retain sklearn's float conversion for numeric object arrays.
+    return X.astype(np.float64)
 
 
 def _metadata_feature_matrix(value, width):
@@ -3233,6 +3433,9 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         return scorer(self.best_estimator_, X, *targets, **params)
 
 
+_FEATURE_SEARCHES = (GridSearchCV, RandomizedSearchCV, GASearchCV)
+
+
 class GAFeatureSelectionCV(
     _FinalSelectionMixin, GeneticEstimatorMixin, MetaEstimatorMixin, SelectorMixin, BaseEstimator
 ):
@@ -4132,10 +4335,19 @@ class GAFeatureSelectionCV(
         if y is None and _is_outlier_detector(self.estimator):
             # Let the wrapped detector decide whether non-finite values are valid.
             checks[_FINITE_CHECK] = False
-        if input_format.raw and not preserve_frame:
-            X = _raw_feature_input(
-                X, finite=checks[_FINITE_CHECK], stack_passthrough=input_format.stack_passthrough
+        if not preserve_frame:
+            numeric = _numeric_search_input(
+                X, self.estimator, raw=input_format.raw, finite=checks[_FINITE_CHECK]
             )
+            if numeric is not None:
+                X = numeric
+                checks["dtype"] = None
+            elif input_format.raw:
+                X = _raw_feature_input(
+                    X,
+                    finite=checks[_FINITE_CHECK],
+                    stack_passthrough=input_format.stack_passthrough,
+                )
         # Keep compressed inputs in place; other sparse formats need column slicing.
         sparse_formats = ("csc", "csr")
         if y is None:
@@ -4621,6 +4833,15 @@ class GAFeatureSelectionCV(
         # Keep compressed inputs in their existing format for the wrapped estimator.
         input_format = self._fitted_selection_input()
         finite = "allow-nan" if input_format.allow_nan else True
+        numeric = _numeric_search_input(
+            X,
+            self.best_estimator_,
+            raw=input_format.raw,
+            finite=finite,
+            fitted_dtype=getattr(getattr(self, "X_", None), "dtype", None),
+        )
+        if numeric is not None:
+            X = numeric
         return self._transform_validated(X, ("csr", "csc"), finite, input_format)
 
     def _transform_validated(self, X, accept_sparse, finite, input_format):
