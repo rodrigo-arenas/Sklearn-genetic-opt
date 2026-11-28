@@ -915,6 +915,12 @@ class _FeatureUnionCandidate(_FeatureMaskOnClone, FeatureUnion):
         return super()._parallel_func(*args, **kwargs)
 
 
+class _FeatureTargetRegressor(_FeatureMaskOnClone, TransformedTargetRegressor):
+    def fit(self, X, y, **fit_params):
+        self.regressor = _project_named_columns(self.regressor, *self._column_selection)
+        return super().fit(X, y, **fit_params)
+
+
 def _native_feature_type(estimator):
     cls = type(estimator)
     return _NATIVE_FEATURE_TYPES.get(cls, cls)
@@ -987,11 +993,16 @@ def _restore_feature_estimator(estimator):
             restored = [(name, _restore_feature_estimator(step)) for name, step in steps]
             if any(new is not old for (_, new), (_, old) in zip(restored, steps)):
                 setattr(estimator, attribute, restored)
-    elif type(estimator) in _FEATURE_SEARCHES:
-        estimator.estimator = _restore_feature_estimator(estimator.estimator)
-        if hasattr(estimator, "best_estimator_"):
-            winner = _restore_feature_estimator(estimator.best_estimator_)
-            estimator.best_estimator_ = winner
+    elif type(estimator) is TransformedTargetRegressor or type(estimator) in _FEATURE_SEARCHES:
+        template, fitted = (
+            ("regressor", "regressor_")
+            if type(estimator) is TransformedTargetRegressor
+            else ("estimator", "best_estimator_")
+        )
+        setattr(estimator, template, _restore_feature_estimator(getattr(estimator, template)))
+        if hasattr(estimator, fitted):
+            winner = _restore_feature_estimator(getattr(estimator, fitted))
+            setattr(estimator, fitted, winner)
             if type(estimator) is GASearchCV:
                 estimator.estimator_ = winner
     return estimator
@@ -1090,6 +1101,10 @@ def _raw_column_steps(steps, sequential):
 def _replaces_column_layout(estimator, key):
     name, separator, nested = key.partition("__")
     native = _native_feature_type(estimator)
+    if native is TransformedTargetRegressor:
+        return name == "regressor" and (
+            not separator or _replaces_column_layout(estimator.regressor, nested)
+        )
     if native in _FEATURE_SEARCHES:
         if name == "estimator" and separator:
             return _replaces_column_layout(estimator.estimator, nested)
@@ -1131,23 +1146,25 @@ def _named_search_candidate(estimator, names, mask):
 def _project_named_columns(estimator, names, mask):
     """Adapt fixed names only where the estimator consumes the original DataFrame."""
     native = _native_feature_type(estimator)
-    if native in _FEATURE_SEARCHES:
-        changes_layout = any(
-            _replaces_column_layout(estimator.estimator, key)
+    if native is TransformedTargetRegressor or native in _FEATURE_SEARCHES:
+        attribute = "regressor" if native is TransformedTargetRegressor else "estimator"
+        original = getattr(estimator, attribute)
+        changes_layout = native in _FEATURE_SEARCHES and any(
+            _replaces_column_layout(original, key)
             for grid in _search_grids(estimator)
             if isinstance(grid, dict)
             for key in grid
             if isinstance(key, str)
         )
         if not changes_layout:
-            receiver = _project_named_columns(estimator.estimator, names, mask)
+            receiver = _project_named_columns(original, names, mask)
         elif _search_feature_support(estimator, _can_select_named_columns):
-            receiver = _named_search_candidate(estimator.estimator, names, mask)
+            receiver = _named_search_candidate(original, names, mask)
         else:
             return estimator
-        if receiver is not estimator.estimator:
+        if receiver is not original:
             estimator = copy(estimator)
-            estimator.estimator = receiver
+            setattr(estimator, attribute, receiver)
     elif native in (Pipeline, FeatureUnion):
         sequential = native is Pipeline
         attribute = "steps" if sequential else "transformer_list"
@@ -3896,6 +3913,7 @@ _COLUMN_CANDIDATE_TYPES = {
     **_MASKED_SEARCH_TYPES,
     Pipeline: _FeatureMetadataPipeline,
     ColumnTransformer: _FeatureColumnTransformer,
+    TransformedTargetRegressor: _FeatureTargetRegressor,
     FeatureUnion: _FeatureUnionCandidate,
 }
 _NATIVE_FEATURE_TYPES = {adapted: native for native, adapted in _COLUMN_CANDIDATE_TYPES.items()}

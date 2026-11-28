@@ -387,7 +387,10 @@ its configured pipeline and the outer feature mask. For example, a search
 over `{"prep": [numeric_preprocessor, mixed_preprocessor]}` can use different
 fixed column lists for the two preprocessors. The inner search keeps the
 original parameter values in `best_params_` and fits its winning
-`best_estimator_` on the selected columns. For a complete regression workflow, see
+`best_estimator_` on the selected columns. With a `TransformedTargetRegressor`, the feature
+mask applies to its regressor, including replacements such as `regressor__prep`
+in a grid. Its target transformer receives every column of `y` in the training
+fold. For a complete regression workflow, see
 [select DataFrame columns and tune a pipeline together](../recipes/feature-selection/nested-column-search).
 
 ```python

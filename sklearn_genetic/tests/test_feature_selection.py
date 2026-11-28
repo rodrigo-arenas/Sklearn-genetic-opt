@@ -940,6 +940,69 @@ def test_nested_search_aligns_the_configured_column_transformer(kind):
     assert winner.best_estimator_.named_steps["prep"].transformers[0][2] == list(selected.columns)
 
 
+@pytest.mark.parametrize("layout", ["direct", "inner_search", "replace_prep", "replace_regressor"])
+def test_named_columns_follow_only_the_regressor_of_a_transformed_target(layout):
+    from sklearn.compose import TransformedTargetRegressor, make_column_transformer
+    from sklearn.decomposition import PCA
+    from sklearn.linear_model import Ridge
+
+    frame, y = load_diabetes(return_X_y=True, as_frame=True)
+    frame = frame.iloc[:64, :3]
+    targets = np.column_stack([y.iloc[:64], np.sqrt(y.iloc[:64])])
+    train, test, target, _ = train_test_split(frame, targets, random_state=11)
+    mask = np.array([True, False, True])
+
+    def model(columns):
+        prep = make_column_transformer((StandardScaler(), list(columns)))
+        pipe = Pipeline([("prep", prep), ("model", Ridge())])
+        options = {"cv": 2, "error_score": "raise", "scoring": "neg_mean_absolute_error"}
+        if layout == "inner_search":
+            regressor = GridSearchCV(pipe, {"prep": [prep]}, **options)
+        else:
+            regressor = pipe
+        wrapped = TransformedTargetRegressor(regressor=regressor, transformer=PCA(n_components=1))
+        if layout == "replace_prep":
+            wrapped.set_params(regressor__prep="passthrough")
+            return GridSearchCV(wrapped, {"regressor__prep": [prep]}, **options)
+        if layout == "replace_regressor":
+            wrapped.set_params(regressor=Ridge())
+            return GridSearchCV(wrapped, {"regressor": [pipe]}, **options)
+        return wrapped
+
+    selector = GAFeatureSelectionCV(
+        model(train.columns),
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=11,
+        cv=2,
+        scoring="neg_mean_absolute_error",
+        error_score="raise",
+        verbose=False,
+    ).fit(train, target, callbacks=CVBudgetStopping(1))
+    selected = train.loc[:, mask]
+    reference = model(selected.columns)
+    expected = cross_val_score(reference, selected, target, scoring="neg_mean_absolute_error", cv=2)
+    actual = [selector.cv_results_[f"split{fold}_test_score"][0] for fold in range(2)]
+    np.testing.assert_allclose(actual, expected)
+    reference.fit(selected, target)
+    np.testing.assert_allclose(selector.predict(test), reference.predict(test.loc[:, mask]))
+    winner = selector.best_estimator_
+    if layout.startswith("replace_"):
+        assert type(winner.estimator) is TransformedTargetRegressor
+        winner = winner.best_estimator_
+    assert type(winner) is TransformedTargetRegressor
+    assert winner.transformer_.n_features_in_ == target.shape[1]
+    fitted_regressor = winner.regressor_
+    if layout == "inner_search":
+        assert type(fitted_regressor.estimator) is Pipeline
+        fitted_regressor = fitted_regressor.best_estimator_
+    assert type(fitted_regressor) is Pipeline
+    assert fitted_regressor[0].transformers[0][2] == list(selected.columns)
+
+
 def test_numeric_feature_selector_predicts_from_numeric_text():
     X, y = load_iris(return_X_y=True)
     selector = _fit_small_feature_selector(DecisionTreeRegressor(random_state=11), X[:-8], y[:-8])

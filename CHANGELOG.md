@@ -7,6 +7,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection aligns named input columns inside a
+  `TransformedTargetRegressor`, including when a nested search replaces its
+  regressor or preprocessing. The target transformer receives the full target.
+
 - Feature selection aligns fixed column names inside nested grid, randomized,
   successive halving and genetic searches, including when a candidate replaces
   the preprocessing step. Inner searches retain the original candidate parameters.

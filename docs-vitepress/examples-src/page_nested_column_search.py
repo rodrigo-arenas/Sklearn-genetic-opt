@@ -118,4 +118,29 @@ nb.md("""
     by dtype, see [categorical feature selection](../../examples/categorical-feature-selection).
     """)
 
+nb.md("""
+    ## Transform the target inside each training fold
+
+    The diabetes target is positive. To fit ridge regression on its log scale, wrap
+    the pipeline in a `TransformedTargetRegressor` and prefix the grid keys with
+    `regressor__`. The column mask still applies to the inputs of each preprocessing
+    candidate. Both searches score inverse-transformed predictions in the original
+    target units. This variant uses only the training split.
+    """)
+
+nb.code("""
+    import numpy as np
+    from sklearn.base import clone
+    from sklearn.compose import TransformedTargetRegressor
+
+    log_inner = clone(inner).set_params(
+        estimator=TransformedTargetRegressor(
+            regressor=pipeline, func=np.log, inverse_func=np.exp
+        ),
+        param_grid={f"regressor__{key}": values for key, values in inner.param_grid.items()},
+    )
+    log_selector = clone(selector).set_params(estimator=log_inner).fit(X_train, y_train)
+    print("Selected input columns for log target", log_selector.get_feature_names_out().tolist())
+    """)
+
 nb.write()
