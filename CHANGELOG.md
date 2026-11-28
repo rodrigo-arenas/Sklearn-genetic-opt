@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- A pipeline can route training weights to an outlier detector inside
+  `GASearchCV` while using the default anomaly scorer on unlabeled validation folds.
+
 - Both searches forward prediction arguments to the refitted estimator, including
   `return_std` for Bayesian regression. Pipelines can route prediction metadata
   using the fitted estimator's requests and aliases.

@@ -136,6 +136,11 @@ in their original order. See the [precomputed SVC example](../examples/precomput
 
 With metadata routing enabled, `fit` can receive
 [separate weights for estimator fitting and scoring](../guide/understand-cv#separate-training-and-validation-weights).
+For unlabeled detectors with `scoring=None`, a pipeline can route training
+weights to the detector. For example, configure
+`OneClassSVM().set_fit_request(sample_weight="training_weight")` and call
+`pipeline.fit(X_train, training_weight=weights)`. Each fold fits the detector
+with its training weights and evaluates the default anomaly score on its validation rows.
 Pass `groups` through a pipeline or outer cross-validation when the search
 splitter or active finalist splitter requests group labels. For example,
 `cv=3, final_selection=True, final_selection_cv=GroupKFold(4)` uses ordinary

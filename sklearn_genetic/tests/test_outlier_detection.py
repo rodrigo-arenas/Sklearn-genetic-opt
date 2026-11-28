@@ -4,10 +4,13 @@ from sklearn.datasets import make_blobs
 from sklearn.ensemble import IsolationForest
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.svm import OneClassSVM
-from sklearn.model_selection import train_test_split
-from sklearn.base import BaseEstimator
+from sklearn.model_selection import KFold, train_test_split
+from sklearn.base import BaseEstimator, clone
 from sklearn.utils.validation import check_is_fitted
 from sklearn.metrics import make_scorer
+from sklearn import config_context
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 from .. import GASearchCV, GAFeatureSelectionCV
 from ..space import Integer, Categorical, Continuous
@@ -66,6 +69,42 @@ def test_unlabeled_outlier_search_preserves_missing_target(search_type, input_on
     assert search.fit_counts_["search_cv_calls"] > 0
     assert search.fit_counts_["refit_fits"] == 1
     assert search.score(X_test) == pytest.approx(search.score_samples(X_test).mean())
+
+
+@pytest.mark.parametrize("preprocess", [False, True])
+def test_pipeline_routes_detector_fit_weights_with_default_outlier_scoring(preprocess):
+    X = X_train[:36]
+    weights = np.linspace(0.1, 2, len(X))
+    cv = KFold(2)
+    with config_context(enable_metadata_routing=True):
+        detector = OneClassSVM().set_fit_request(sample_weight="training_weight")
+        model = make_pipeline(StandardScaler(), detector) if preprocess else detector
+        nu = "oneclasssvm__nu" if preprocess else "nu"
+        search = GASearchCV(
+            model,
+            param_grid={nu: Categorical([0.2, 0.4])},
+            cv=cv,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=0,
+            verbose=False,
+            error_score="raise",
+        )
+        pipeline = make_pipeline(search).fit(X, training_weight=weights)
+
+        expected = clone(model).set_params(**search.best_params_)
+        weight_param = "training_weight" if preprocess else "sample_weight"
+        for fold, (train, valid) in enumerate(cv.split(X)):
+            expected.fit(X[train], **{weight_param: weights[train]})
+            scores = search.cv_results_[f"split{fold}_test_score"]
+            assert scores[search.best_index_] == pytest.approx(
+                expected.score_samples(X[valid]).mean()
+            )
+        expected.fit(X, **{weight_param: weights})
+        reference = expected.score_samples(X_test)
+        np.testing.assert_allclose(pipeline.score_samples(X_test), reference)
+        assert search.score(X_test) == pytest.approx(reference.mean())
 
 
 def test_isolation_forest_gasearch():

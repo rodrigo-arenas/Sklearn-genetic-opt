@@ -2396,6 +2396,13 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         check_is_fitted(self, "best_estimator_")
         return self.best_estimator_.get_feature_names_out(input_features)
 
+    def _get_scorers(self):
+        # BaseSearchCV consults this hook when a parent pipeline routes metadata.
+        if self.scoring is None:
+            scorer, _ = self._configured_scorer()
+            return scorer, "score"
+        return super()._get_scorers()
+
     def get_metadata_routing(self):
         """Expose explicit fit requests alongside scikit-learn's CV routing."""
         # BaseSearchCV already advertises the search splitter's requests.
