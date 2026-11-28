@@ -492,6 +492,37 @@ def test_from_sklearn_space_converts_lists_and_scipy_distributions():
     assert converted["already_native"] is native_dimension
 
 
+@pytest.mark.parametrize(
+    "frozen",
+    [
+        stats.randint(2, 7, 3),
+        stats.randint(2, high=7, loc=-2),
+        stats.loguniform(1, 100, 0, 0.5),
+        stats.reciprocal(1, b=100, scale=4),
+        stats.loguniform(0.1, b=0.3, scale=np.float32(3)),
+    ],
+)
+def test_converted_scipy_dimensions_preserve_support_and_sampling_law(frozen):
+    dimension = from_sklearn_space({"parameter": frozen})["parameter"]
+    assert (dimension.lower, dimension.upper) == pytest.approx(frozen.support())
+    if isinstance(dimension, Continuous):
+        assert dimension.distribution == "log-uniform"
+        assert np.sqrt(dimension.lower * dimension.upper) == pytest.approx(frozen.median())
+
+
+@pytest.mark.parametrize(
+    ("frozen", "reason"),
+    [
+        (stats.loguniform(1, 10, loc=1), "nonzero loc"),
+        (stats.randint(1, 5, loc=0.5), "integer loc"),
+        (stats.loguniform(-1, -2, scale=-1), "positive scale"),
+    ],
+)
+def test_converter_explains_unrepresentable_scipy_parameters(frozen, reason):
+    with pytest.raises(ValueError, match=f"parameter.*{reason}"):
+        from_sklearn_space({"parameter": frozen})
+
+
 def test_from_sklearn_space_converts_keyword_scipy_distributions():
     converted = from_sklearn_space(
         {

@@ -182,10 +182,16 @@ Conversion rules:
 | Input value | Output dimension |
 |-------------|------------------|
 | `list`, `tuple`, `set`, `range`, numpy array | `Categorical([...])` |
-| `scipy.stats.randint(low, high)` | `Integer(low, high - 1)` |
+| `scipy.stats.randint(low, high, loc=0)` | `Integer(low + loc, high - 1 + loc)` for an integer offset |
 | `scipy.stats.uniform(loc, scale)` | `Continuous(loc, loc + scale)` |
-| `scipy.stats.loguniform(a, b)` / `reciprocal(a, b)` | `Continuous(a, b, distribution="log-uniform")` |
+| `scipy.stats.loguniform(a, b, scale=s)` / `reciprocal(a, b, scale=s)` | `Continuous(a * s, b * s, distribution="log-uniform")` for zero `loc` (default scale is 1) |
 | Existing `Integer`, `Continuous`, `Categorical` | returned unchanged |
+
+A fractional offset in `randint` produces noninteger support. A nonzero offset
+in `loguniform` changes the probability law even if both endpoints stay positive.
+The converter raises a `ValueError` for either case. To supply selected values
+from such a distribution, pass them as a list. Use an ordered list or tuple for
+reproducible categorical sampling across processes. A set has no fixed order.
 
 Unsupported scipy distributions raise an actionable `ValueError` that names the
 distribution and suggests defining the corresponding `Integer`, `Continuous`, or
