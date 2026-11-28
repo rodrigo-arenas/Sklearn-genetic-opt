@@ -421,6 +421,18 @@ def _split_accepts_groups(split):
     return True
 
 
+def _custom_split_accepts_groups(cv):
+    if _split_accepts_groups(getattr(cv, "split", None)) is False:
+        return False
+    # Some group-aware splitters predate metadata routing. They implement
+    # split directly or override a fold generator inherited from sklearn.
+    native = next((cls for cls in type(cv).__mro__ if cls.__module__ == KFold.__module__), None)
+    return native is None or any(
+        getattr(getattr(cv, name, None), "__func__", None) is not getattr(native, name, None)
+        for name in ("split", "_iter_test_indices", "_iter_test_masks", "_iter_indices")
+    )
+
+
 _FINALIST_PREFIX_MIN_ROWS = 1024
 
 
@@ -826,6 +838,27 @@ class _FinalSelectionMixin:
             _validate_explicit_folds(splits, _num_samples(self.X_), parameter="final_selection_cv")
         return splits
 
+    def _routed_split_groups(self, cv, groups, other_cv):
+        request = get_routing_for_object(cv)
+        if isinstance(request, MetadataRequest):
+            split_requests = request.split.requests
+            if "groups" not in split_requests and "groups" not in split_requests.values():
+                if _custom_split_accepts_groups(cv):
+                    return {"groups": groups}
+                if (
+                    _split_accepts_groups(getattr(cv, "split", None)) is False
+                    and _split_accepts_groups(getattr(other_cv, "split", None)) is not True
+                    and not self.get_metadata_routing().consumes("fit", ["groups"])
+                ):
+                    # Keep an unsupported direct groups argument visible to the
+                    # caller when no active component can use it.
+                    return {"groups": groups}
+                return {}
+        router = MetadataRouter(owner=type(self).__name__).add(
+            splitter=request, method_mapping=MethodMapping().add(caller="fit", callee="split")
+        )
+        return router.route_params(caller="fit", params={"groups": groups}).splitter.split
+
     def _materialize_cv_splits(self, cv, *, classifier, copy_indices=True, other_cv=None):
         explicit = cv is not None and not isinstance(cv, Integral)
         if (
@@ -842,6 +875,12 @@ class _FinalSelectionMixin:
             groups = getattr(self, "groups_", None)
             groups_kwargs = {"groups": groups} if explicit and groups is not None else {}
             if (
+                groups_kwargs
+                and _routing_enabled()
+                and getattr(self, "_route_candidate_groups", True)
+            ):
+                groups_kwargs = self._routed_split_groups(cv, groups, other_cv)
+            elif (
                 groups_kwargs
                 and other_cv is not None
                 and _split_accepts_groups(split) is False

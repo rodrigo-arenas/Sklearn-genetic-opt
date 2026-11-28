@@ -18,7 +18,8 @@ for upgrade guidance and links to the API examples.
 
 - Both searches route group labels to nested estimators and scorers that request
   them. A wrapped `GridSearchCV` can use `GroupKFold` inside candidate and
-  finalist evaluation and during the final refit.
+  finalist evaluation and during the final refit, even when the search and
+  finalist splitters use ungrouped folds.
 
 - A pipeline can route training weights to an outlier detector inside
   `GASearchCV` while using the default anomaly scorer on unlabeled validation folds.

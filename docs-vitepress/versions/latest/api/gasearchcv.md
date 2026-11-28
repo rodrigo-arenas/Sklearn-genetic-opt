@@ -178,7 +178,9 @@ splitters while the outer splitter receives its own labels through `groups`.
 See
 [group labels in nested validation](../guide/understand-cv#group-labels-in-pipelines-and-nested-validation).
 A custom `split(X, y)` method can supply folds for one stage when the
-other active splitter accepts `groups`.
+other active splitter accepts `groups`. With metadata routing enabled,
+both stages can also use ungrouped splitters while a nested estimator or scorer
+receives the group labels.
 
 After `set_params(param_grid=new_space)`, the next `fit` validates and uses
 `new_space`, including changed parameter names. An explicit checkpoint resume

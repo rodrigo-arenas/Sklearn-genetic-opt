@@ -5964,13 +5964,19 @@ def test_mixed_grouped_and_custom_cv_matches_explicit_folds(task, engine, groupe
         np.testing.assert_array_equal(actual["cv_scores"], expected["cv_scores"])
 
 
-def test_custom_search_cv_does_not_drop_groups_for_inactive_final_selection():
+@pytest.mark.parametrize("routing", [True, False])
+def test_custom_search_cv_does_not_drop_groups_for_inactive_final_selection(routing):
+    from sklearn import config_context
+
     X, y = load_iris(return_X_y=True)
     model = search("parameters").set_params(
         cv=_CustomCVWithoutGroups(), final_selection=False, final_selection_cv=GroupKFold(2)
     )
 
-    with pytest.raises(TypeError, match="unexpected keyword argument 'groups'"):
+    with (
+        config_context(enable_metadata_routing=routing),
+        pytest.raises(TypeError, match="unexpected keyword argument 'groups'"),
+    ):
         model.fit(X, y, groups=np.arange(len(y)) % 6)
 
 

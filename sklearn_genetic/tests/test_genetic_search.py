@@ -7,7 +7,13 @@ from sklearn.datasets import load_digits, load_diabetes
 from sklearn.ensemble import IsolationForest
 from sklearn.linear_model import SGDClassifier
 from sklearn.tree import DecisionTreeClassifier
-from sklearn.model_selection import ParameterGrid, cross_val_score, train_test_split
+from sklearn.model_selection import (
+    BaseCrossValidator,
+    KFold,
+    ParameterGrid,
+    cross_val_score,
+    train_test_split,
+)
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.utils.validation import check_is_fitted
@@ -47,6 +53,14 @@ y = data["target"]
 X = data["data"]
 
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.33, random_state=42)
+
+
+class _UngroupedCV:
+    def __init__(self, n_splits=2):
+        self.n_splits = n_splits
+
+    def split(self, X, y=None):
+        yield from KFold(self.n_splits).split(X, y)
 
 
 def _small_search(search_type, estimator, **options):
@@ -2396,11 +2410,6 @@ def test_fit_transform_routes_cv_and_training_metadata(combined_method):
 def test_transform_only_groups_are_validated_against_the_winner(winner_requests_groups):
     from sklearn import config_context
     from sklearn.base import BaseEstimator
-    from sklearn.model_selection import KFold
-
-    class Ungrouped:
-        def split(self, X, y=None):
-            yield from KFold(2).split(X, y)
 
     class GroupColumn(BaseEstimator):
         def fit(self, X, y=None):
@@ -2424,7 +2433,7 @@ def test_transform_only_groups_are_validated_against_the_winner(winner_requests_
             GASearchCV,
             make_pipeline(template),
             param_grid={"groupcolumn": Categorical([winner])},
-            cv=Ungrouped(),
+            cv=_UngroupedCV(),
             scoring=lambda estimator, X: 1.0,
         )
         pipeline = make_pipeline(search)
@@ -3305,7 +3314,8 @@ def test_gasearch_routes_groups_within_outer_validation(backend, grouped_search,
 
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
-def test_nested_grid_search_receives_training_groups_at_each_stage(search_type):
+@pytest.mark.parametrize("grouped_stages", [True, False])
+def test_nested_grid_search_receives_training_groups_at_each_stage(search_type, grouped_stages):
     from sklearn import config_context
     from sklearn.model_selection import GridSearchCV, GroupKFold
 
@@ -3329,17 +3339,20 @@ def test_nested_grid_search_receives_training_groups_at_each_stage(search_type):
     estimator = inner
     params = {}
     if search_type is GASearchCV:
-        # Only the candidate replacing the original pipeline step requests groups.
-        estimator = make_pipeline(DecisionTreeClassifier(random_state=17))
-        params["param_grid"] = {"decisiontreeclassifier": Categorical([inner])}
+        if grouped_stages:
+            # Only the candidate replacing the original pipeline step requests groups.
+            estimator = make_pipeline(DecisionTreeClassifier(random_state=17))
+            params["param_grid"] = {"decisiontreeclassifier": Categorical([inner])}
+        else:
+            params["param_grid"] = {"estimator__max_depth": Integer(1, 2)}
     with config_context(enable_metadata_routing=True):
         search = _small_search(
             search_type,
             estimator,
-            cv=GroupKFold(3),
+            cv=GroupKFold(3) if grouped_stages else _UngroupedCV(3),
             final_selection=True,
             final_selection_top_k=1,
-            final_selection_cv=GroupKFold(2),
+            final_selection_cv=GroupKFold(2) if grouped_stages else _UngroupedCV(),
             **params,
         )
         make_pipeline(search).fit(X, rows % 2, groups=groups)
@@ -3348,28 +3361,87 @@ def test_nested_grid_search_receives_training_groups_at_each_stage(search_type):
 
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
-def test_candidate_scorer_can_request_held_out_groups(search_type):
+@pytest.mark.parametrize("splitter_kind", ["grouped", "opt_out", "inherited"])
+def test_candidate_scorer_can_request_held_out_groups(search_type, splitter_kind):
+    import warnings
+
     from sklearn import config_context
     from sklearn.metrics import make_scorer
     from sklearn.model_selection import GroupKFold
 
     groups = np.arange(48) // 4
 
-    def patient_count(y_true, y_pred, *, patients=None):
+    class OptionalGroupsCV(GroupKFold):
+        def split(self, X, y=None, groups=None):
+            if groups is None:
+                yield from KFold(self.n_splits).split(X, y)
+            else:
+                yield from super().split(X, y, groups)
+
+    class PatientKFold(KFold):
+        pass
+
+    def patient_range(y_true, y_pred, *, patients=None):
         np.testing.assert_array_equal(patients, y_true)
-        return len(np.unique(patients))
+        return np.ptp(patients)
 
     with config_context(enable_metadata_routing=True):
-        scorer = make_scorer(patient_count).set_score_request(patients="groups")
+        scorer = make_scorer(patient_range).set_score_request(patients="groups")
+        cv = {
+            "grouped": GroupKFold(3),
+            "opt_out": OptionalGroupsCV(3).set_split_request(groups=False),
+            "inherited": PatientKFold(3),
+        }[splitter_kind]
         search = _small_search(
             search_type,
             DecisionTreeClassifier(random_state=17),
             scoring=scorer,
-            cv=GroupKFold(3),
+            cv=cv,
             **({"param_grid": {"max_depth": Integer(1, 3)}} if search_type is GASearchCV else {}),
         )
-        make_pipeline(search).fit(X_train[:48], groups, groups=groups)
-    assert search.best_score_ == 4
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="The groups parameter is ignored")
+            make_pipeline(search).fit(X_train[:48], groups, groups=groups)
+    expected_folds = (
+        GroupKFold(3).split(groups, groups=groups)
+        if splitter_kind == "grouped"
+        else KFold(3).split(groups)
+    )
+    assert search.best_score_ == np.mean([np.ptp(groups[test]) for _, test in expected_folds])
+
+
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("splitter_base", [BaseCrossValidator, KFold])
+def test_custom_group_aware_cv_preserves_its_training_boundaries(search_type, splitter_base):
+    from functools import wraps
+
+    from sklearn import config_context
+    from sklearn.model_selection import GroupKFold
+
+    class PatientCV(splitter_base):
+        def get_n_splits(self, X=None, y=None, groups=None):
+            return 3
+
+        @wraps(splitter_base._iter_test_indices)
+        def _iter_test_indices(self, X=None, y=None, groups=None):
+            folds = KFold(3).split(X, y) if groups is None else GroupKFold(3).split(X, y, groups)
+            for _, test in folds:
+                yield test
+
+    groups = np.tile(np.arange(6), 8)
+
+    def count_patients(y_true, y_pred):
+        return len(np.unique(y_true))
+
+    with config_context(enable_metadata_routing=True):
+        model = _small_search(
+            search_type,
+            DecisionTreeClassifier(random_state=17),
+            scoring=make_scorer(count_patients),
+            cv=PatientCV(),
+            **({"param_grid": {"max_depth": Integer(1, 2)}} if search_type is GASearchCV else {}),
+        ).fit(X_train[:48], groups, groups=groups)
+    assert model.best_score_ == 2
 
 
 def test_replaced_pipeline_step_uses_native_default_score_requests():
