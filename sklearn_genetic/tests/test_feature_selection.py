@@ -1589,8 +1589,8 @@ def test_column_transformer_imputes_nullable_columns_inside_selector_folds(refit
         )
 
 
-@pytest.mark.parametrize("layout", ["direct", "grid", "union"])
-def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branches(layout):
+@pytest.mark.parametrize("layout", ["direct", "grid", "union", "identity"])
+def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branches(layout, tmp_path):
     from sklearn.compose import ColumnTransformer
     from sklearn.pipeline import FeatureUnion
     from sklearn.feature_extraction.text import CountVectorizer
@@ -1608,7 +1608,10 @@ def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branche
         return estimator.transform(X).shape[1]
 
     model = columns
-    if layout == "grid":
+    if layout == "identity":
+        identity = make_pipeline(FunctionTransformer(feature_names_out="one-to-one"))
+        model = Pipeline([("identity", identity), ("columns", columns)], memory=str(tmp_path))
+    elif layout == "grid":
         model = GridSearchCV(
             columns,
             {"scale__with_std": [False, True]},
@@ -1640,7 +1643,9 @@ def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branche
     for mask, score in zip(masks, search.cv_results_["mean_test_score"]):
         assert score == (4 if mask[1] else 1)
     fitted = search.best_estimator_
-    if layout == "grid":
+    if layout == "identity":
+        fitted = fitted.named_steps["columns"]
+    elif layout == "grid":
         fitted = fitted.best_estimator_
     elif layout == "union":
         inner = fitted.transformer_list[0][1]
@@ -1656,6 +1661,72 @@ def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branche
     )
     assert list(columns.transformers[1][2]) == ["amount"]
     assert columns.transformers[0][2] == "notes"
+
+
+@pytest.mark.parametrize("parameter", ["func", "feature_names_out", "validate"])
+def test_inner_search_aligns_names_only_when_candidate_preserves_input_labels(parameter):
+    from contextlib import nullcontext
+    from sklearn.compose import ColumnTransformer
+
+    def rename_frame(X):
+        return X.rename(columns={"left": "right"})
+
+    def rename_output(transformer, input_features):
+        return ["right"]
+
+    def width(estimator, X):
+        return estimator.transform(X).shape[1]
+
+    frame = pd.DataFrame({"left": np.arange(24), "right": np.arange(24) + 100})
+    choices = {
+        "func": [None, rename_frame],
+        "feature_names_out": ["one-to-one", rename_output],
+        "validate": [False, True],
+    }[parameter]
+    step = FunctionTransformer(feature_names_out="one-to-one").set_output(transform="pandas")
+    if parameter == "func":
+        step = FunctionTransformer(func=rename_frame)
+    if parameter == "feature_names_out":
+        # The grid replaces this placeholder before every fit.
+        step.set_params(feature_names_out=np.array(["x", "y"]))
+    if parameter == "validate":
+        step.set_params(validate=np.array([False, True]))
+    pipeline = Pipeline(
+        [
+            ("input", step),
+            ("cols", ColumnTransformer([("right", "passthrough", ["right"])])),
+        ]
+    )
+    inner = GridSearchCV(
+        pipeline,
+        {"cols__verbose": [False], f"input__{parameter}": choices},
+        cv=2,
+        scoring=width,
+        error_score=np.nan if parameter == "validate" else "raise",
+    )
+    selector = GAFeatureSelectionCV(
+        inner,
+        cv=2,
+        scoring=width,
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[[True, False]]),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        error_score="raise",
+        verbose=False,
+    )
+    # The validating candidate uses its own output schema and lacks "right".
+    with pytest.warns(FitFailedWarning) if parameter == "validate" else nullcontext():
+        selector.fit(frame.iloc[:20], callbacks=CVBudgetStopping(1))
+    fitted = selector.best_estimator_
+    expected_scores = [0, np.nan] if parameter == "validate" else [0, 1]
+    np.testing.assert_array_equal(fitted.cv_results_["mean_test_score"], expected_scores)
+    selected = frame.iloc[20:, :1]
+    expected = selected.iloc[:, :0] if parameter == "validate" else selected
+    np.testing.assert_array_equal(fitted.transform(selected), expected)
+    assert pipeline.named_steps["cols"].transformers[0][2] == ["right"]
 
 
 @pytest.mark.parametrize(

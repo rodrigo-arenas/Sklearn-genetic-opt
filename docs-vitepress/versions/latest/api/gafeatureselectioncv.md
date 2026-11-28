@@ -375,7 +375,12 @@ the original frame, even if the mask drops either endpoint. This applies
 to closed and open-ended ranges with the default step or a step of one.
 Misspelled names still raise scikit-learn's
 column-selection error. This applies to a `ColumnTransformer` used directly
-or as the first active step of a pipeline. With a `FeatureUnion` at the
+or after pipeline steps that pass the original columns through. For example,
+a `FunctionTransformer(func=None, validate=False)` with default or
+`"one-to-one"` feature names preserves the input names, including inside a
+nested pipeline. If an inner search enables a transforming function or a
+callable that renames the output, downstream selectors use those output names.
+With a `FeatureUnion` at the
 input, each parallel branch can use its own named `ColumnTransformer`.
 Later pipeline steps consume the columns produced by the preceding
 transformations. Callable and positional selectors keep their usual

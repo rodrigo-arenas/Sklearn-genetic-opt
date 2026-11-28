@@ -325,7 +325,12 @@ def _feature_target_format(estimator, y):
 
 
 def _is_feature_identity(step):
-    return type(step) is FunctionTransformer and step.func is None and not step.validate
+    return (
+        type(step) is FunctionTransformer
+        and step.func is None
+        and isinstance(step.validate, (bool, np.bool_))
+        and not step.validate
+    )
 
 
 def _has_named_steps(steps):
@@ -529,6 +534,15 @@ def _candidate_feature_support(estimator, grid, supports):
         return True
     if not grid:
         return supports(estimator)
+    if type(estimator) is FunctionTransformer and "validate" in grid:
+        flags = _feature_choices(grid, "validate", estimator.validate)
+        if flags is None:
+            return True
+        return any(
+            supports(copy(estimator).set_params(validate=flag))
+            for flag in flags
+            if isinstance(flag, (bool, np.bool_))
+        )
     if type(estimator) is Pipeline:
         matched, passthrough = _pipeline_candidate_support(estimator, grid, supports)
         return matched or (passthrough and supports(None))
@@ -1086,15 +1100,22 @@ def _retained_column_names(columns, names, omitted):
     return columns
 
 
+def _preserves_input_columns(step):
+    if step is None or isinstance(step, str):
+        return step is None or step == "passthrough"
+    if _native_feature_type(step) is Pipeline and _has_named_steps(step.steps):
+        return all(_preserves_input_columns(child) for _, child in step.steps)
+    return _is_feature_identity(step) and (
+        step.feature_names_out is None
+        or (isinstance(step.feature_names_out, str) and step.feature_names_out == "one-to-one")
+    )
+
+
 def _raw_column_steps(steps, sequential):
     if _has_named_steps(steps):
         for index, (name, step) in enumerate(steps):
             yield index, name, step
-            if (
-                sequential
-                and step is not None
-                and not (isinstance(step, str) and step == "passthrough")
-            ):
+            if sequential and not _preserves_input_columns(step):
                 break
 
 
@@ -1109,6 +1130,8 @@ def _replaces_column_layout(estimator, key):
         if name == "estimator" and separator:
             return _replaces_column_layout(estimator.estimator, nested)
         return name in _SEARCH_RECEIVER_SETTINGS
+    if native is FunctionTransformer:
+        return name in ("func", "validate", "feature_names_out")
     if native is ColumnTransformer:
         return name == "transformers"
     if native not in (Pipeline, FeatureUnion):
@@ -4208,8 +4231,8 @@ class GAFeatureSelectionCV(
         prediction. Both enabled modes require a DataFrame. With True,
         fixed column names are required. With 'align_named_columns', an input
         ColumnTransformer keeps the surviving columns from a fixed name, list
-        of names or inclusive named slice. Alignment also applies at the start
-        of a Pipeline, in input FeatureUnion branches and after an inner
+        of names or inclusive named slice. Alignment also applies after pipeline
+        steps that preserve input labels, in input FeatureUnion branches and after an inner
         search configures its candidate preprocessor.
         Use ``set_output`` to control the container returned by ``transform``.
 

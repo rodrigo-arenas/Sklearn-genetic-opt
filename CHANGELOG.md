@@ -27,6 +27,10 @@ for upgrade guidance and links to the API examples.
 
 ### Scikit-learn compatibility
 
+- Feature selection with `preserve_dataframe="align_named_columns"` now
+  aligns fixed column names after identity `FunctionTransformer` steps,
+  including nested pipelines and identity settings selected by an inner search.
+
 - `from_sklearn_space` preserves integer offsets in SciPy `randint` and the
   scale of `loguniform` and `reciprocal`, including mixed positional and keyword
   bounds. It reports offsets that native dimensions cannot represent.
