@@ -9,6 +9,9 @@ for upgrade guidance and links to the API examples.
 
 ### Search spaces
 
+- All three search dimensions accept a NumPy `RandomState` for direct sampling
+  on NumPy 1.26 as well as newer versions. The dimensions share the supplied stream.
+
 - With caching and positive `offspring_diversity_retries`, multi-parameter DEAP
   searches using `eaMuPlusLambda` or `eaMuCommaLambda` retain the second
   crossover child when only the first child's configuration is already cached.
