@@ -4,10 +4,13 @@ from sklearn.datasets import make_blobs
 from sklearn.ensemble import IsolationForest
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.svm import OneClassSVM
-from sklearn.model_selection import train_test_split
-from sklearn.base import BaseEstimator
+from sklearn.model_selection import KFold, cross_validate, train_test_split
+from sklearn.base import BaseEstimator, clone
 from sklearn.utils.validation import check_is_fitted
 from sklearn.metrics import make_scorer
+from sklearn import config_context
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 from .. import GASearchCV, GAFeatureSelectionCV
 from ..space import Integer, Categorical, Continuous
@@ -66,6 +69,78 @@ def test_unlabeled_outlier_search_preserves_missing_target(search_type, input_on
     assert search.fit_counts_["search_cv_calls"] > 0
     assert search.fit_counts_["refit_fits"] == 1
     assert search.score(X_test) == pytest.approx(search.score_samples(X_test).mean())
+
+
+def _one_class_svm_search(estimator, nu_parameter):
+    return GASearchCV(
+        estimator,
+        param_grid={nu_parameter: Categorical([0.2, 0.4])},
+        cv=KFold(2),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=0,
+        verbose=False,
+        error_score="raise",
+    )
+
+
+@pytest.mark.parametrize("preprocess", [False, True])
+def test_pipeline_routes_detector_fit_weights_with_default_outlier_scoring(preprocess):
+    X = X_train[:36]
+    weights = np.linspace(0.1, 2, len(X))
+    with config_context(enable_metadata_routing=True):
+        detector = OneClassSVM().set_fit_request(sample_weight="training_weight")
+        model = make_pipeline(StandardScaler(), detector) if preprocess else detector
+        nu = "oneclasssvm__nu" if preprocess else "nu"
+        search = _one_class_svm_search(model, nu)
+        pipeline = make_pipeline(search).fit(X, training_weight=weights)
+
+        expected = clone(model).set_params(**search.best_params_)
+        weight_param = "training_weight" if preprocess else "sample_weight"
+        for fold, (train, valid) in enumerate(search.cv.split(X)):
+            expected.fit(X[train], **{weight_param: weights[train]})
+            scores = search.cv_results_[f"split{fold}_test_score"]
+            assert scores[search.best_index_] == pytest.approx(
+                expected.score_samples(X[valid]).mean()
+            )
+        expected.fit(X, **{weight_param: weights})
+        reference = expected.score_samples(X_test)
+        np.testing.assert_allclose(pipeline.score_samples(X_test), reference)
+        assert search.score(X_test) == pytest.approx(reference.mean())
+        assert pipeline.score(X_test) == pytest.approx(reference.mean())
+        evaluation_weights = np.linspace(2, 0.1, len(X_test))
+        for labels in (None, np.ones(len(X_test))):
+            assert pipeline.score(
+                X_test, labels, sample_weight=evaluation_weights
+            ) == pytest.approx(np.average(reference, weights=evaluation_weights))
+        with pytest.raises(TypeError, match="training_weight"):
+            pipeline.score(X_test, training_weight=evaluation_weights)
+        disabled = clone(search).set_params(refit=False)
+        assert not disabled.get_metadata_routing().consumes("score", ["sample_weight"])
+
+
+def test_outer_validation_routes_anomaly_weights_only_to_score():
+    X = X_train[:36]
+    weights = np.linspace(0.1, 2, len(X))
+    with config_context(enable_metadata_routing=True):
+        search = _one_class_svm_search(OneClassSVM().set_fit_request(sample_weight=False), "nu")
+        pipeline = make_pipeline(search).set_score_request(sample_weight=True)
+        result = cross_validate(
+            pipeline,
+            X,
+            cv=2,
+            params={"sample_weight": weights},
+            return_estimator=True,
+            return_indices=True,
+            error_score="raise",
+        )
+        for model, held_out, score in zip(
+            result["estimator"], result["indices"]["test"], result["test_score"], strict=True
+        ):
+            assert score == pytest.approx(
+                np.average(model.score_samples(X[held_out]), weights=weights[held_out])
+            )
 
 
 def test_isolation_forest_gasearch():
@@ -529,18 +604,29 @@ def test_outlier_detection_feature_selection_with_y_none():
     assert hasattr(ga_feature_selection, "support_")
 
 
-def test_error_handling_invalid_estimator():
-    """Test that non-outlier-detector estimators still raise appropriate errors"""
+def test_unlabeled_clusterer_search_uses_the_clusterers_own_score():
     from sklearn.cluster import KMeans
+    from sklearn.model_selection import GridSearchCV
 
-    estimator = KMeans(n_clusters=2)
-
-    param_grid = {"n_clusters": Integer(2, 5)}
-
-    with pytest.raises(ValueError) as excinfo:
-        ga_search = GASearchCV(estimator=estimator, param_grid=param_grid, cv=3)
-
-    assert "is not a valid Sklearn classifier, regressor, or outlier detector" in str(excinfo.value)
+    estimator = KMeans(n_init=1, random_state=31)
+    search = GASearchCV(
+        estimator,
+        param_grid={"n_clusters": Integer(2, 3)},
+        warm_start_configs=[{"n_clusters": 2}, {"n_clusters": 3}],
+        cv=2,
+        population_size=2,
+        generations=0,
+        n_jobs=1,
+        random_state=31,
+        verbose=False,
+        error_score="raise",
+    ).fit(X_train)
+    control = GridSearchCV(estimator, {"n_clusters": [2, 3]}, cv=2).fit(X_train)
+    assert {row["n_clusters"] for row in search.cv_results_["params"]} == {2, 3}
+    assert search.best_params_ == control.best_params_
+    assert search.best_score_ == pytest.approx(control.best_score_)
+    assert search.score(X_test) == pytest.approx(control.score(X_test))
+    np.testing.assert_array_equal(search.predict(X_test), control.predict(X_test))
 
 
 def test_cv_results_structure():

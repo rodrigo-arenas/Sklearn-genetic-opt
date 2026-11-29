@@ -127,17 +127,92 @@ evolved_estimator.fit(X, y, groups=groups, sample_weight=weights)
 With routing disabled, supply arguments accepted by the wrapped estimator's
 `fit`. For a `Pipeline`, use a step prefix such as `clf__sample_weight`.
 
+### Weighted searches inside ensembles
+
+Set `ensemble_sample_weight=True` when AdaBoost should tune its base classifier
+each round. Both searches support this option. This example uses scikit-learn's
+default metadata-routing configuration.
+
+```python
+from sklearn.datasets import load_iris
+from sklearn.ensemble import AdaBoostClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier
+from sklearn_genetic import GASearchCV
+from sklearn_genetic.space import Categorical
+
+X, y = load_iris(return_X_y=True)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, stratify=y, random_state=17
+)
+base = GASearchCV(
+    DecisionTreeClassifier(random_state=17),
+    param_grid={"max_depth": Categorical([1, 2])},
+    ensemble_sample_weight=True, cv=2, population_size=4, generations=0,
+    random_state=17, verbose=False,
+)
+ensemble = AdaBoostClassifier(estimator=base, n_estimators=3, random_state=17)
+ensemble.fit(X_train, y_train)
+print(ensemble.score(X_test, y_test))
+```
+
+Bagging can represent a bootstrap draw with a weight per original row. In
+weighted ensemble mode, dynamic splitters receive the positive-weight rows and
+their aligned metadata. Explicit folds keep their original indices. Every
+candidate and finalist trains and scores within these in-bag folds.
+
+The final refit follows scikit-learn's weighted base estimators and receives
+all original rows with their weights. This matters for out-of-bag estimates
+when a learner computes statistics before applying weights. For example,
+`DecisionTreeClassifier(class_weight="balanced")` computes class frequencies
+from all labels. To fit each search on physically sampled rows for ordinary
+bagging, keep `ensemble_sample_weight=False` and metadata routing disabled,
+and call `BaggingClassifier.fit(X, y)` without explicit sample weights.
+
 ### Group labels in pipelines and nested validation
 
-With metadata routing enabled, a search splitter such as `GroupKFold`
-requests `groups` through `cv` for either estimator, including when
-`GAFeatureSelectionCV` is a transformer in a pipeline. Use
-`set_fit_request(groups=True)` when only `final_selection_cv` needs groups,
-or pass a string to request the group labels under an alias.
+With metadata routing enabled, both searches receive `groups` when their
+search splitter or active finalist splitter requests them. This also works
+when `GAFeatureSelectionCV` is a transformer in a pipeline. Use a string
+alias when inner and outer splitters need different group labels.
 For example, with `set_fit_request(groups="inner_groups")`, the search and
 finalist splitters receive `inner_groups` and the outer splitter can request
 `groups` separately.
 With a direct call to the search's `fit`, pass `groups` as the named argument.
+
+To group the search and the finalist evaluation differently, configure a
+separate request on each splitter. For example, the search below holds out
+patients when evaluating candidates and sites when comparing finalists.
+`patient_ids` and `site_ids` each contain one label per training row.
+
+```python
+from sklearn import config_context
+from sklearn.model_selection import GroupKFold
+
+with config_context(enable_metadata_routing=True):
+    search.set_params(
+        cv=GroupKFold(3).set_split_request(groups="patients"),
+        final_selection=True,
+        final_selection_cv=GroupKFold(2).set_split_request(groups="sites"),
+    )
+    search.fit(X, y, patients=patient_ids, sites=site_ids)
+```
+
+The same keywords work on a pipeline containing the search. Supply the keyword
+configured on each grouped splitter. A scorer can request the same alias to
+receive the labels for the rows it scores.
+
+A wrapped estimator can also request the group labels. For example, a
+`GridSearchCV` with `cv=GroupKFold(2)` receives the training rows' labels
+for each candidate and finalist fit, then all training labels on refit.
+A scorer that requests `groups` receives the labels for the rows it scores.
+Pass one label per input row. To request groups explicitly across supported
+scikit-learn versions, supply a scorer such as
+`make_scorer(metric).set_score_request(groups=True)` for a metric that accepts
+a `groups` keyword.
+Checkpoints saved before support for routing groups to candidates retain their
+original splitter-only behavior on resume. Start a new checkpoint to use the
+new behavior with an existing search configuration.
 
 If a custom splitter defines only `split(X, y)`, you can still use it in
 one stage when the other active splitter accepts the `groups` keyword.

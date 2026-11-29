@@ -478,6 +478,8 @@ def _config_hash(estimator, *, index_kinds="biu", python_selectors=True):
         params.pop("objective_metric", None)
     if not params.get("preserve_dataframe", False):
         params.pop("preserve_dataframe", None)
+    if not params.get("ensemble_sample_weight", False):
+        params.pop("ensemble_sample_weight", None)
     if "param_grid" in params:
         # Keep coordinate order. A bound scipy.stats sampler carries the process-wide
         # NumPy RNG and is derived entirely from the Continuous constructor settings.
@@ -543,7 +545,7 @@ def run_optimizer(estimator, optimize, checkpoint, context):
     from .genetic_search import _uses_native_feature_evaluation
 
     for name in ("toolbox", "_stats", "_pop", "_hof", "logbook", "hof", "_feature_elites"):
-        vars(estimator).pop(name, None)
+        vars(estimator).pop(estimator._runtime_attributes.get(name, name), None)
     estimator._candidate_rows = []
     checkpointing = any(isinstance(c, ModelCheckpoint) for c in estimator.callbacks)
     resumable = callable(resume_method(optimize))

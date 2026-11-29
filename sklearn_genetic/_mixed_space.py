@@ -22,7 +22,12 @@ class MixedSpace:
             if isinstance(dim, Categorical) and dim.priors is None:
                 axis = ("choice", len(dim.choices) - 1)
             elif isinstance(dim, Integer) and dim.upper - dim.lower < 2**52:
-                axis = ("int", dim.upper - dim.lower)
+                span = dim.upper - dim.lower
+                axis = (
+                    ("real", int(bool(span)))
+                    if dim.distribution == "log-uniform"
+                    else ("int", span)
+                )
             elif isinstance(dim, Continuous) and np.isfinite(float(dim.upper) - float(dim.lower)):
                 axis = ("real", int(dim.upper != dim.lower))
             else:
@@ -45,7 +50,11 @@ class MixedSpace:
             if isinstance(dim, Categorical):
                 result.append(dim._choice_index(value))
             elif isinstance(dim, Integer):
-                result.append(int(value) - dim.lower)
+                result.append(
+                    dim._to_unit(value)
+                    if dim.distribution == "log-uniform"
+                    else int(value) - dim.lower
+                )
             else:
                 result.append(encode_real(dim, value, interval=self._real_intervals.get(i)))
         return result
@@ -64,7 +73,11 @@ class MixedSpace:
             if isinstance(dim, Categorical):
                 row[i] = dim.choices[int(value)]
             elif isinstance(dim, Integer):
-                row[i] = dim.lower + int(value)
+                row[i] = (
+                    dim._from_unit(value)
+                    if dim.distribution == "log-uniform"
+                    else dim.lower + int(value)
+                )
             else:
                 row[i] = decode_real(dim, value, interval=self._real_intervals.get(i))
         return row

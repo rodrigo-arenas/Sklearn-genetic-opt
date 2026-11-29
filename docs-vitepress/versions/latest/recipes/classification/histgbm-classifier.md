@@ -34,7 +34,7 @@ X_train, X_test, y_train, y_test = train_test_split(
 
 param_grid = {
     "max_iter":          Integer(50, 400),
-    "max_leaf_nodes":    Integer(15, 255),    # primary complexity control
+    "max_leaf_nodes":    Integer(15, 255, distribution="log-uniform"),
     "max_depth":         Integer(3, 10),
     "min_samples_leaf":  Integer(10, 50),
     "learning_rate":     Continuous(0.01, 0.3, distribution="log-uniform"),
@@ -65,6 +65,8 @@ print("Best params:", ga.best_params_)
 
 ## Key Points
 
+Each doubling interval of `max_leaf_nodes` from 16–31 through 128–255 has the same probability in a log-uniform draw. This gives small trees room in a search that also allows up to 255 leaves.
+
 - **`max_leaf_nodes` vs `max_depth`**: HistGBM is leaf-wise. `max_leaf_nodes` is the primary complexity knob. Setting both constrains to the stricter of the two.
 - **`min_samples_leaf=20` default**: Much higher than the classic GBM default of 1 — helps regularization. Search 10–100.
 - **Built-in missing value handling**: No imputation step needed in a Pipeline.
@@ -72,6 +74,7 @@ print("Best params:", ga.best_params_)
 
 ## See Also
 
+- [Compare uniform and log-uniform integer sampling on a fixed budget](../advanced/compare-integer-distributions)
 - [Gradient Boosting Hyperparameter Tuning](../../tutorials/tune-gradient-boosting) — HistGBM vs classic GBM comparison
 - [XGBoost Classifier](./xgboost-classifier) — external library alternative
 - [LightGBM Classifier](./lightgbm-classifier) — fastest external library option

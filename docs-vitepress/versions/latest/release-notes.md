@@ -1,6 +1,6 @@
 ---
 title: Release Notes and Upgrade Guide
-description: Learn what changed in sklearn-genetic-opt 0.17, including cross-validation budgets, checkpoint recovery, pandas feature selection, and fit diagnostics.
+description: Upgrade to sklearn-genetic-opt 0.18 for nested scikit-learn pipelines, named-column feature selection, metadata routing, and log-uniform integer search.
 ---
 
 :::warning Development version
@@ -8,6 +8,68 @@ You are reading the **latest (dev)** docs. For the stable version, see [stable](
 :::
 
 # Release Notes
+
+## 0.18.0
+
+### Upgrade from 0.17
+
+Use `GAFeatureSelectionCV(preserve_dataframe="align_named_columns")` when a
+`ColumnTransformer` refers to columns by name and a candidate mask may drop
+one. Each branch receives the surviving names during cross-validation and
+refit. A nested search can replace the preprocessor, and downstream steps
+that rename columns keep their own output names. Use `preserve_dataframe=True`
+when every declared name is required. The [nested preprocessing recipe](./recipes/feature-selection/nested-column-search)
+shows how to fit and evaluate this workflow on separate data.
+
+For SciPy, Nevergrad, CatCMAwM and pymoo checkpoints, resume with the exact
+package version that created the checkpoint. Finish a 0.17 run in its
+original environment or start a new checkpoint for 0.18.
+
+### Scikit-learn pipelines and validation
+
+- Tune a transformer with `GASearchCV` and place it inside a pipeline or a
+  `ColumnTransformer`. Its native `fit_transform` preserves cross-fitting
+  for training encoders such as `TargetEncoder`. Output names and pandas or
+  Polars containers follow the winning transformer's `set_output` configuration.
+  Both genetic estimators also support `fit_predict` with clusterers such as
+  `DBSCAN`. See the [search API](./api/gasearchcv).
+- Select features around categorical encoders, sparse imputers, ensembles
+  and multi-output estimators. With `refit=False`, a selector can transform
+  the input for a downstream predictor. The wrapped estimator handles the
+  selected columns inside each training fold. See the [feature selection API](./api/gafeatureselectioncv).
+- Route groups, weights and validation features to the components that request
+  them. Candidate and finalist splitters can request different groups.
+  Pipeline validation matrices declared in `transform_input` receive the
+  candidate's mask and fitted preprocessing. Prediction and scoring methods
+  forward supported metadata, including `return_std` for Bayesian regression.
+- Inspect fitted search results with `history_`, `logbook_` and `hof_`.
+  On scikit-learn 1.9, native fit callbacks attached through `set_callbacks`
+  can observe the search and final refit.
+
+### Search spaces and repeated proposals
+
+Use `Integer(1, 256, distribution="log-uniform")` to explore a positive
+integer parameter across orders of magnitude. The five built-in optimizers
+use the same integer bins. Converting compatible SciPy distributions with
+`from_sklearn_space` now preserves integer offsets and logarithmic scales.
+See the [matched-budget comparison](./recipes/advanced/compare-integer-distributions).
+
+Smart initialization stops retrying once it has covered the categorical values
+with positive probability. Explicit warm starts can still supply zero-weight
+values. With positive `offspring_diversity_retries`, DEAP can try another
+parameter when mutation repeats a candidate. With caching, its single-child
+mu/lambda algorithms can retain an already-generated, unscored crossover
+sibling in multi-parameter searches. Across two tree datasets and five seeds,
+the sum of distinct configurations per search rose from 235 to 239 for
+mutation, with 240 uncached evaluations per strategy. Sibling preference
+removed one cache hit and preserved every paired holdout score. Predictive
+quality varied across experiments. See the [per-seed benchmark results](https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/benchmarks/PERFORMANCE_V2.md#retrying-discrete-hyperparameter-mutations).
+
+### Documentation
+
+The [stable documentation](/stable/) has a permanent address. The homepage
+previews plots from the seeded gallery, and the [budget and resume tutorial](./tutorials/budgeted-optimizer-search)
+runs against the published package.
 
 ## 0.17.0
 

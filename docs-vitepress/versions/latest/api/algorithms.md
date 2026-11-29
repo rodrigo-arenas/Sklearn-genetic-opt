@@ -89,8 +89,10 @@ print(search.best_params_, selector.get_support())
   proposals. Equal population energies can stop the solver early. Polishing is off.
   Cache hits avoid CV. Final selection and refit can add work after optimization.
 - The existing random/smart initializer and warm starts provide the first population.
-  Continuous values use linear or logarithmic coordinates. Variable integer bounds
-  must fit int64 and span less than 2**52. Fixed integers remain exact. Unweighted
+  Continuous values and integers use linear or logarithmic coordinates. Variable
+  uniform integer bounds must fit int64 and span less than `2**52`.
+  [Log-uniform integers](./space#integer) use a separate precision limit.
+  Fixed integers remain exact. Unweighted
   categories use equal-width bins in the supplied order, so reordering choices can
   change the trajectory. Weighted categories require DEAP.
 - Feature coordinates at or above 0.5 select columns. Overflow keeps the largest
@@ -350,7 +352,8 @@ NGOpt's portfolio can select a metamodel that fails on modern NumPy in continuou
 and mixed spaces. The adapter uses an explicit strategy for reproducible long runs.
 The generation history summarizes each evaluated
 batch. The default crossover setting leaves variation to Nevergrad. Use unweighted categories,
-finite linear or logarithmic intervals and variable integers within int64 spanning less than 2**52. Fixed coordinates are
+finite continuous intervals, uniform int64 ranges spanning less than `2**52`, or
+[log-uniform integers](./space#integer). Fixed coordinates are
 removed, and an entirely fixed search finishes after initialization. LivePlot, early stopping
 and resumable generation checkpoints are supported, including when the strategy
 is configured with `functools.partial`.
@@ -372,8 +375,9 @@ Install the [`cmaes` extra](../guide/installation#optimization-backends) and set
 CatCMAwM adapts a covariance matrix for numeric parameters and a categorical
 distribution for unordered choices. Masks use two-category variables and avoid
 a feature-by-feature covariance matrix. Numeric coordinates are normalized, with
-log-scale transforms where specified. Integer spans up to 255 use discrete margins;
-wider integers use rounded continuous proposals. The best quarter of initialization
+log-scale transforms where specified. Uniform integer spans up to 255 use discrete
+margins. Wider uniform integers and log-uniform integers use continuous coordinates
+decoded as integers. The best quarter of initialization
 sets the numeric center and biases category probabilities, mixed equally with a
 uniform prior. The initial numeric step size is 0.25 of the normalized interval.
 For feature selection, the adapter computes binary probabilities from the

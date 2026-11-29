@@ -111,10 +111,14 @@ def test_cloned_estimator_choices_resolve_nested_object_array_options(engine, ne
 @pytest.mark.parametrize(
     "engine", ["deap", pytest.param("scipy", marks=requires_scipy_backend), *BACKENDS]
 )
-def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(engine, tmp_path):
+@pytest.mark.parametrize("columns", ["dtype", "names", "union"])
+def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(
+    engine, columns, tmp_path
+):
     import pandas as pd
     from sklearn.compose import make_column_selector, make_column_transformer
     from sklearn.model_selection import cross_val_score
+    from sklearn.pipeline import FeatureUnion
     from sklearn.preprocessing import OneHotEncoder
 
     if engine != "deap":
@@ -125,16 +129,33 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
     train, test, y_train, y_test = train_test_split(
         X, y, test_size=0.25, random_state=31, stratify=y
     )
-    preprocessor = make_column_transformer(
+    specifications = [
         (
             OneHotEncoder(handle_unknown="ignore", sparse_output=False),
             make_column_selector(dtype_include="category"),
         ),
         (StandardScaler(), make_column_selector(dtype_include="number")),
-    )
-    estimator = Pipeline(
-        [("encode", preprocessor), ("tree", DecisionTreeClassifier(random_state=31))]
-    )
+    ]
+
+    def estimator_for(selections):
+        if columns == "union":
+            prep = FeatureUnion(
+                [
+                    ("categories", make_column_transformer(selections[0])),
+                    ("numbers", make_column_transformer(selections[1])),
+                ],
+                transformer_weights={"numbers": 0.5},
+            )
+        else:
+            prep = make_column_transformer(*selections)
+        return Pipeline([("encode", prep), ("tree", DecisionTreeClassifier(random_state=31))])
+
+    reference_estimator = estimator_for(specifications)
+    if columns != "dtype":
+        specifications = [
+            (transformer, np.asarray(select(train))) for transformer, select in specifications
+        ]
+    estimator = estimator_for(specifications)
     cv = StratifiedKFold(2, shuffle=True, random_state=31)
     finalist_cv = StratifiedKFold(3, shuffle=True, random_state=32)
     model = GAFeatureSelectionCV(
@@ -151,7 +172,7 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
         error_score="raise",
         random_state=31,
         verbose=False,
-    ).set_params(preserve_dataframe=True)
+    ).set_params(preserve_dataframe="align_named_columns" if columns != "dtype" else True)
     fitted = (
         clone(model)
         .set_output(transform="pandas")
@@ -161,15 +182,21 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
     assert fitted.fit_counts_["search_cv_calls"] == 4
     assert fitted.fit_counts_["finalist_cv_calls"] == 2
     for index, mask in enumerate(fitted.cv_results_["features"]):
-        expected = cross_val_score(estimator, train.iloc[:, mask], y_train, cv=cv)
+        expected = cross_val_score(reference_estimator, train.iloc[:, mask], y_train, cv=cv)
         actual = [fitted.cv_results_[f"split{fold}_test_score"][index] for fold in range(2)]
         np.testing.assert_array_equal(actual, expected)
     for row in fitted.final_selection_results_["candidates"]:
         mask = np.asarray(row["params"]["features"], dtype=bool)
-        expected = cross_val_score(estimator, train.iloc[:, mask], y_train, cv=finalist_cv)
+        expected = cross_val_score(
+            reference_estimator, train.iloc[:, mask], y_train, cv=finalist_cv
+        )
         np.testing.assert_array_equal(row["cv_scores"], expected)
     selected = fitted.get_support()
-    reference = clone(estimator).fit(train.iloc[:, selected], y_train)
+    reference = clone(reference_estimator).fit(train.iloc[:, selected], y_train)
+    np.testing.assert_allclose(
+        fitted.best_estimator_.named_steps["encode"].transform(test.iloc[:, selected]),
+        reference.named_steps["encode"].transform(test.iloc[:, selected]),
+    )
     np.testing.assert_array_equal(fitted.predict(test), reference.predict(test.iloc[:, selected]))
     assert fitted.score(test, y_test) == reference.score(test.iloc[:, selected], y_test)
     pd.testing.assert_frame_equal(fitted.transform(test), test.iloc[:, selected])
@@ -182,6 +209,69 @@ def test_feature_search_can_keep_dataframe_for_fold_specific_column_selectors(en
     restored = clone(model)
     restored.load(path)
     np.testing.assert_array_equal(restored.predict(test), fitted.predict(test))
+
+
+@pytest.mark.parametrize(
+    "mask, nullable_dtype, region_dtype",
+    [
+        ([True, False], "Int64", "category"),
+        ([False, True], "Int64", "category"),
+        ([True, True], "Int64", "category"),
+        ([True, True], "Int64", "object"),
+        ([True, True], "Int64", "float64"),
+        ([True, True], "string", "category"),
+    ],
+)
+def test_pipeline_transforms_nullable_and_categorical_columns(mask, nullable_dtype, region_dtype):
+    import pandas as pd
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import OneHotEncoder
+
+    visits = [2**53, 2**53 + 1, 0 if region_dtype == "float64" else None, 4] * 12
+    regions = [1.0, 2.0, 1.5, 0.0] if region_dtype == "float64" else ["west", None, "east", np.nan]
+    X = pd.DataFrame(
+        {
+            "visits": pd.array(visits, dtype=nullable_dtype),
+            "region": pd.Series(regions * 12, dtype=region_dtype),
+        }
+    )
+    y = np.arange(len(X)) % 3
+    selector = GAFeatureSelectionCV(
+        DummyClassifier(),
+        cv=2,
+        refit=False,
+        preserve_dataframe=True,
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    )
+    pipeline = make_pipeline(selector, OneHotEncoder(handle_unknown="ignore"))
+    fit_params = {"gafeatureselectioncv__callbacks": CVBudgetStopping(1)}
+    encoded = pipeline.fit_transform(X.iloc[:-8], y[:-8], **fit_params)
+    reference = OneHotEncoder(handle_unknown="ignore")
+    selected = np.column_stack(
+        (
+            X["visits"].to_numpy(dtype=object, na_value=np.nan),
+            X["region"].to_numpy(dtype=object),
+        )
+    )[:, mask]
+    np.testing.assert_array_equal(
+        encoded.toarray(), reference.fit_transform(selected[:-8]).toarray()
+    )
+    np.testing.assert_array_equal(
+        pipeline.transform(X.iloc[-8:]).toarray(), reference.transform(selected[-8:]).toarray()
+    )
+    with pytest.raises(ValueError, match="feature names should match"):
+        pipeline.transform(X.iloc[:, ::-1])
+    if region_dtype == "float64":
+        for invalid, message in [(np.inf, "infinity"), (np.nan, "NaN"), (1j, "Complex data")]:
+            query = X.iloc[-2:].astype({"visits": "int64"}).assign(region=invalid)
+            with pytest.raises(ValueError, match=message):
+                selector.transform(query)
 
 
 @pytest.mark.parametrize(
@@ -205,9 +295,62 @@ def test_feature_dataframe_checkpoint_retains_input_mode(engine, tmp_path):
     )
     with pytest.raises(ValueError, match="Checkpoint .*data"):
         clone(model).set_params(preserve_dataframe=False).fit(X, y, callbacks=checkpoint)
+    with pytest.raises(ValueError, match="preserve_dataframe|search configuration"):
+        clone(model).set_params(preserve_dataframe="align_named_columns").fit(
+            X, y, callbacks=checkpoint
+        )
     for changed in (X.astype("Float64"), X.iloc[:, ::-1]):
         with pytest.raises(ValueError, match="Checkpoint .*data"):
             clone(model).fit(changed, y, callbacks=checkpoint)
+
+
+@pytest.mark.parametrize("engine", ["deap", pytest.param("scipy", marks=requires_scipy_backend)])
+def test_checkpoint_preserves_ensemble_weighted_folds(engine, tmp_path):
+    X, y = load_iris(return_X_y=True)
+    weights = np.arange(len(y)) % 4
+    model = search(
+        "parameters", optimizer_backend=engine, ensemble_sample_weight=True, use_cache=False
+    )
+    checkpoint = ModelCheckpoint(tmp_path / "weighted-search.pkl")
+    first = clone(model).fit(
+        X, y, sample_weight=weights, callbacks=[CVBudgetStopping(6), checkpoint]
+    )
+    resumed = clone(model).fit(
+        X, y, sample_weight=weights, callbacks=[CVBudgetStopping(3), checkpoint]
+    )
+    np.testing.assert_array_equal(
+        resumed.cv_results_["mean_test_score"][:6], first.cv_results_["mean_test_score"]
+    )
+    with pytest.raises(ValueError, match="Checkpoint .*"):
+        clone(model).set_params(ensemble_sample_weight=False).fit(
+            X, y, sample_weight=weights, callbacks=checkpoint
+        )
+
+
+@requires_scipy_backend
+def test_checkpoint_preserves_nested_search_from_before_ensemble_weights(tmp_path):
+    X, y = load_iris(return_X_y=True)
+    inner = search("parameters", generations=0, param_grid={"max_depth": Categorical([1])})
+    # A nested search serialized before the opt-in had no instance field for it.
+    del inner.ensemble_sample_weight
+    outer = GASearchCV(
+        Pipeline([("inner", inner)]),
+        cv=2,
+        param_grid={"inner__random_state": Integer(1, 8)},
+        optimizer_backend="scipy",
+        population_size=6,
+        generations=1,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+        use_cache=False,
+    )
+    checkpoint = ModelCheckpoint(tmp_path / "nested-search.pkl")
+    first = outer.fit(X, y, callbacks=[CVBudgetStopping(6), checkpoint])
+    resumed = clone(outer).fit(X, y, callbacks=[CVBudgetStopping(3), checkpoint])
+    np.testing.assert_array_equal(
+        resumed.cv_results_["mean_test_score"][:6], first.cv_results_["mean_test_score"]
+    )
 
 
 def test_feature_dataframe_mode_is_available_for_unlabeled_outliers():
@@ -511,9 +654,9 @@ def test_numpy_unsigned_search_counts_match_python_integers(task, engine, initia
 
 
 @pytest.mark.parametrize("task", ["parameters", "features"])
-@pytest.mark.parametrize("saved_generations", [0, -1])
+@pytest.mark.parametrize("saved_generations,previous_fit", [(0, False), (0, True), (-1, False)])
 def test_deap_validates_the_generation_count_restored_from_checkpoint(
-    task, saved_generations, tmp_path, monkeypatch
+    task, saved_generations, previous_fit, tmp_path, monkeypatch
 ):
     from sklearn_genetic import genetic_search
 
@@ -522,7 +665,10 @@ def test_deap_validates_the_generation_count_restored_from_checkpoint(
         pickle.dumps({"estimator_state": {"generations": saved_generations}, "logbook": None})
     )
     X, y = load_iris(return_X_y=True)
-    model = search(task).set_params(generations="value replaced by checkpoint")
+    model = search(task, generations=0)
+    if previous_fit:
+        model.fit(X, np.random.RandomState(33).permutation(y))
+    model.set_params(generations="value replaced by checkpoint")
 
     if saved_generations == 0:
         model.fit(X, y, callbacks=checkpoint)
@@ -5339,8 +5485,27 @@ def test_multimetric_callable_refit_keeps_the_search_objective(task, engine):
     assert selected.score(X, y) == selected.cv_results_["mean_test_capacity"][selected.best_index_]
 
 
-@pytest.mark.parametrize("weighted_objective", [True, False])
-def test_multimetric_callable_refit_routes_score_metadata(weighted_objective):
+def test_score_routes_weights_after_switching_the_named_metric():
+    from sklearn import config_context
+    from sklearn.metrics import accuracy_score, get_scorer
+
+    X, y = load_iris(return_X_y=True)
+    weights = np.arange(len(y)) + 1
+    with config_context(enable_metadata_routing=True):
+        scoring = {
+            "plain": get_scorer("accuracy").set_score_request(sample_weight=False),
+            "weighted": get_scorer("accuracy").set_score_request(sample_weight=True),
+        }
+        model = search("parameters", scoring=scoring, refit="plain", generations=0).fit(X, y)
+        model.set_params(refit="weighted")
+        assert model.score(X, y, sample_weight=weights) == accuracy_score(
+            y, model.predict(X), sample_weight=weights
+        )
+
+
+@pytest.mark.parametrize("refit", ["accuracy", lambda results: 0], ids=["named", "callable"])
+@pytest.mark.parametrize("weighted_objective", [True, False, "importance"])
+def test_multimetric_refit_routes_score_metadata(weighted_objective, refit):
     from sklearn import config_context
     from sklearn.metrics import accuracy_score, get_scorer, make_scorer
 
@@ -5348,18 +5513,26 @@ def test_multimetric_callable_refit_routes_score_metadata(weighted_objective):
     weights = np.arange(len(y)) + 1
     with config_context(enable_metadata_routing=True):
         scorer = make_scorer(accuracy_score).set_score_request(sample_weight=weighted_objective)
-        f1 = get_scorer("f1_macro").set_score_request(sample_weight=True)
+        f1 = get_scorer("f1_macro").set_score_request(sample_weight="secondary_weight")
         model = search(
             "parameters",
             scoring={"accuracy": scorer, "f1": f1},
             objective_metric="accuracy",
-            refit=lambda results: 0,
+            refit=refit,
             generations=0,
-        ).fit(X, y)
+        )
+        assert not model.get_metadata_routing().consumes("score", ["secondary_weight"])
+        train = weights % 3 != 0
+        Pipeline([("search", model)]).fit(X[train], y[train], secondary_weight=weights[train])
+        X, y, weights = X[~train], y[~train], weights[~train]
+        with pytest.raises(TypeError, match="secondary_weight"):
+            model.score(X, y, secondary_weight=weights)
         if weighted_objective:
-            assert model.score(X, y, sample_weight=weights) == accuracy_score(
-                y, model.predict(X), sample_weight=weights
-            )
+            key = "importance" if weighted_objective == "importance" else "sample_weight"
+            predictions = model.predict(X)
+            expected = accuracy_score(y, predictions, sample_weight=weights)
+            assert expected != accuracy_score(y, predictions)
+            assert model.score(X, y, **{key: weights}) == expected
         else:
             with pytest.raises(TypeError, match="sample_weight"):
                 model.score(X, y, sample_weight=weights)
@@ -5964,13 +6137,19 @@ def test_mixed_grouped_and_custom_cv_matches_explicit_folds(task, engine, groupe
         np.testing.assert_array_equal(actual["cv_scores"], expected["cv_scores"])
 
 
-def test_custom_search_cv_does_not_drop_groups_for_inactive_final_selection():
+@pytest.mark.parametrize("routing", [True, False])
+def test_custom_search_cv_does_not_drop_groups_for_inactive_final_selection(routing):
+    from sklearn import config_context
+
     X, y = load_iris(return_X_y=True)
     model = search("parameters").set_params(
         cv=_CustomCVWithoutGroups(), final_selection=False, final_selection_cv=GroupKFold(2)
     )
 
-    with pytest.raises(TypeError, match="unexpected keyword argument 'groups'"):
+    with (
+        config_context(enable_metadata_routing=routing),
+        pytest.raises(TypeError, match="unexpected keyword argument 'groups'"),
+    ):
         model.fit(X, y, groups=np.arange(len(y)) % 6)
 
 
@@ -6307,6 +6486,70 @@ def test_older_deap_outlier_checkpoint_keeps_its_original_folds(tmp_path):
 
 def _outlier_target_presence_score(estimator, X, y=None):
     return 1.0 if y is None else 0.25
+
+
+def _mean_tree_training_weight(estimator, X, y):
+    return estimator.tree_.weighted_n_node_samples[0] / estimator.tree_.n_node_samples[0]
+
+
+def _dataframe_output_score(estimator, X, y):
+    return float(hasattr(estimator.transform(X), "columns"))
+
+
+@pytest.mark.parametrize("engine", ["deap", "pymoo"])
+def test_checkpoint_requires_same_candidate_output_configuration(engine, tmp_path):
+    if engine != "deap":
+        pytest.importorskip(engine)
+    X, y = load_iris(return_X_y=True)
+    checkpoint = ModelCheckpoint(tmp_path / "output-config.pkl")
+    model = search(
+        "parameters",
+        optimizer_backend=engine,
+        param_grid={"with_mean": Categorical([True, False])},
+        scoring=_dataframe_output_score,
+    ).set_params(estimator=StandardScaler())
+    clone(model).set_output(transform="pandas").fit(
+        X, y, callbacks=[ThresholdStopping(-1), checkpoint]
+    )
+    saved = checkpoint.checkpoint_path.read_bytes()
+    with pytest.raises(ValueError, match="set_output"):
+        clone(model).fit(X, y, callbacks=checkpoint)
+    assert checkpoint.checkpoint_path.read_bytes() == saved
+    resumed = clone(model).set_output(transform="pandas").fit(X, y, callbacks=checkpoint)
+    np.testing.assert_array_equal(resumed.cv_results_["mean_test_score"], 1)
+
+
+@pytest.mark.parametrize("task", ["features", "parameters"])
+@pytest.mark.parametrize("engine", ["deap", "pymoo"])
+def test_legacy_checkpoint_preserves_splitter_only_groups(task, engine, tmp_path):
+    from sklearn import config_context
+
+    if engine != "deap":
+        pytest.importorskip(engine)
+    X, y = load_iris(return_X_y=True)
+    groups = np.full(len(X), 2)
+    checkpoint = ModelCheckpoint(tmp_path / "group-history.pkl")
+    model = search(task, optimizer_backend=engine, scoring=_mean_tree_training_weight)
+    with config_context(enable_metadata_routing=True):
+        model.estimator.set_fit_request(sample_weight="groups")
+        first = clone(model).fit(X, y, groups=groups, callbacks=[ThresholdStopping(-1), checkpoint])
+        assert first.best_estimator_.tree_.weighted_n_node_samples[0] == groups.sum()
+        current = clone(model).fit(X, y, groups=groups, callbacks=checkpoint)
+        np.testing.assert_array_equal(current.cv_results_["mean_test_score"], 2)
+        # Recreate the old fold scores: routed groups used to reach only the splitter.
+        checkpoint = ModelCheckpoint(tmp_path / "old-group-history.pkl")
+        with config_context(enable_metadata_routing=False):
+            clone(model).fit(X, y, groups=groups, callbacks=[ThresholdStopping(-1), checkpoint])
+        saved = checkpoint.load()
+        saved["enable_metadata_routing"] = True
+        saved.pop("routes_candidate_groups")
+        checkpoint.checkpoint_path.write_bytes(pickle.dumps(saved))
+        resumed = clone(model).fit(X, y, groups=groups, callbacks=checkpoint)
+        assert resumed.fit_counts_["search_cv_calls"] > 0
+        np.testing.assert_array_equal(resumed.cv_results_["mean_test_score"], 1)
+        assert resumed.best_estimator_.tree_.weighted_n_node_samples[0] == len(X)
+        again = clone(model).fit(X, y, groups=groups, callbacks=checkpoint)
+        assert again.best_estimator_.tree_.weighted_n_node_samples[0] == len(X)
 
 
 @pytest.mark.parametrize("task", ["features", "parameters"])

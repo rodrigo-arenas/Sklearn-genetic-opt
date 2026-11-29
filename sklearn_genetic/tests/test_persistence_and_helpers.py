@@ -189,7 +189,7 @@ def test_loading_a_search_replaces_previous_fitted_results(
 
     for name in ("best_estimator_", "estimator_", "final_selection_results_", "feature_names_in_"):
         assert not hasattr(target, name), name
-    assert not vars(target).keys() & target._volatile_pickle_attrs
+    assert not any(hasattr(target, name) for name in target._volatile_pickle_attrs)
     if fitted_source:
         assert target.fit_counts_ == source.fit_counts_
         np.testing.assert_array_equal(
@@ -200,7 +200,19 @@ def test_loading_a_search_replaces_previous_fitted_results(
     else:
         with pytest.raises(NotFittedError):
             check_is_fitted(target)
-        for name in ("fit_stats_", "history", "cv_results_", "support_", "X_", "y_"):
+        for name in (
+            "fit_stats_",
+            "history",
+            "history_",
+            "logbook_",
+            "hof_",
+            "metrics_list_",
+            "refit_metric_",
+            "cv_results_",
+            "support_",
+            "X_",
+            "y_",
+        ):
             assert not hasattr(target, name), name
 
 

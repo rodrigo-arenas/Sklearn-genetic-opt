@@ -5,6 +5,246 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+## 0.18.0
+
+### Search spaces
+
+- With caching and positive `offspring_diversity_retries`, multi-parameter DEAP
+  searches using `eaMuPlusLambda` or `eaMuCommaLambda` retain the second
+  crossover child when only the first child's configuration is already cached.
+
+- With positive `offspring_diversity_retries`, DEAP hyperparameter mutation
+  can try another parameter when a draw repeats the parent or a cached
+  configuration. Each child still changes at most one parameter.
+
+- Smart initialization skips duplicate retries once it has covered the
+  combinations that categorical priors can sample. Explicit warm starts and
+  estimator defaults can still introduce zero-weight categories.
+
+- `Integer(lower, upper, distribution="log-uniform")` samples positive integer
+  hyperparameters across orders of magnitude. Smart initialization, random
+  draws and the five built-in optimization backends use the same integer bins.
+  See the [fixed-budget comparison](docs-vitepress/versions/latest/recipes/advanced/compare-integer-distributions.md)
+  for a worked example with tree leaf sizes.
+
+### Scikit-learn compatibility
+
+- Resuming a DEAP checkpoint that contains only constructor settings starts
+  with an empty score cache, including when the estimator has fitted other data.
+
+- Feature selection with `preserve_dataframe="align_named_columns"` now
+  aligns fixed column names after identity `FunctionTransformer` steps,
+  including nested pipelines and identity settings selected by an inner search.
+
+- `from_sklearn_space` preserves integer offsets in SciPy `randint` and the
+  scale of `loguniform` and `reciprocal`, including mixed positional and keyword
+  bounds. It reports offsets that native dimensions cannot represent.
+
+- Feature selection aligns named input columns inside a
+  `TransformedTargetRegressor`, including when a nested search replaces its
+  regressor or preprocessing. The target transformer receives the full target.
+
+- Feature selection aligns fixed column names inside nested grid, randomized,
+  successive halving and genetic searches, including when a candidate replaces
+  the preprocessing step. Inner searches retain the original candidate parameters.
+
+- Feature selection supports fixed named columns in an input `ColumnTransformer`
+  with `preserve_dataframe="align_named_columns"`. Each branch receives the
+  names selected by the candidate mask during validation and refit, including
+  when a `FeatureUnion` runs several column transformers in parallel. Named
+  slices keep their original inclusive range when a mask drops an endpoint.
+
+- Feature selection now accepts `HalvingGridSearchCV` and
+  `HalvingRandomSearchCV` with categorical or sparse preprocessing, multi-output
+  regression targets and routed validation features.
+
+- `GAFeatureSelectionCV` supports cached pipelines beginning with a cloneable
+  custom numeric transformer that has no scikit-learn tags, including CSR inputs.
+
+- `GASearchCV.fit(X)` accepts a pipeline whose search space removes the
+  need for labels, including replacements inside nested preprocessing steps.
+  Mixed supervised and unsupervised candidates respect `error_score`.
+
+- Scikit-learn can discover multi-output and positive-target requirements from
+  the estimator inside a genetic search or feature-selection pipeline.
+
+- Scikit-learn's `RFE` and `SelectFromModel` can use `GASearchCV` on data with
+  missing values when its estimator accepts them or its pipeline imputes them.
+
+- Both estimators expose generation history, candidate records and scoring
+  metadata as fitted attributes (`history_`, `logbook_`, `hof_`, `metrics_list_`
+  and `refit_metric_`). Existing callbacks can use the same results through
+  their historical names.
+
+- Both search estimators now pass the scikit-learn constructor attribute check.
+  Unfitted clones defer their fitness cache and constant schedules until use.
+
+- Feature selection preserves category values for `AdaBoostRegressor` with
+  a categorical encoder in its base pipeline, including a base regressor chosen
+  by a nested grid search.
+
+- Feature selection projects validation metadata for pipelines inside grid,
+  randomized and genetic searches, including a tuned `transform_input`.
+
+- A fitted feature selector keeps its input validation and category handling
+  when `set_params` changes the estimator for the next fit.
+
+- Feature selection supports encoders and imputers configured by a nested
+  grid, randomized or genetic hyperparameter search. Each inner search also
+  receives the original number of target columns.
+
+- Genetic feature selection preserves categories and sparse missing entries for
+  preprocessing inside bagging classifiers and regressors. Bagging regressors
+  can also select features for multiple regression targets.
+
+- Replacing the estimator or one of its pipeline steps with `set_params` updates
+  the available training methods and their metadata requests for the next search.
+
+- Both searches support `fit_predict` in pipelines ending in a transductive
+  clusterer such as `DBSCAN`. The refitted winner labels the training rows
+  using the selected hyperparameters or feature columns.
+
+- Feature selection passes dense multilabel indicators to stacking classifiers,
+  including inside pipelines and when selecting features with `refit=False`.
+
+- Feature selection supports categorical encoders and sparse imputation inside
+  stacking classifiers and regressors. A final encoder can also receive exact
+  category codes when the stack uses `passthrough=True`.
+
+- Both searches support scikit-learn 1.9 fit callbacks through `set_callbacks`.
+  Native observers can follow search and refit in pipelines. `ScoringMonitor`
+  can record the refitted estimator's training score on the original inputs.
+
+- Voting classifiers and regressors retain category distinctions during
+  genetic feature selection, including when another learner uses numeric
+  preprocessing. Voting pipelines can impute missing features inside each fold.
+
+- Feature selection supports pipelines inside calibrated and threshold-based
+  classifiers. Encoders can receive raw categories and imputers can handle
+  sparse matrices with missing values during selection and prediction.
+
+- Feature selection passes categorical columns and missing values to preprocessing
+  inside scikit-learn's target-transforming, multi-output, one-vs-rest and
+  output-code estimators. `TransformedTargetRegressor` also keeps the original
+  target dimensions through prediction, including single-column targets.
+
+- `GAFeatureSelectionCV` applies candidate, finalist and refit feature masks to
+  validation matrices declared in a pipeline's `transform_input`. Early stopping
+  can use the same selected columns and fitted preprocessing as training.
+
+- Feature selection recognizes a leading `FunctionTransformer()` in a pipeline.
+  Encoders receive the original categories and imputers can handle missing
+  values inside each fold, including in nested pipelines.
+
+- Feature selection keeps exact integer categories alongside floating-point
+  measurements for encoders, including in `ColumnTransformer` and `FeatureUnion`.
+  This includes DataFrames that combine dense and pandas sparse columns.
+  Single-row predictions use the same representation as training.
+
+- Feature selection preserves distinct string categories such as `"01"` and
+  `"1"` for `FeatureUnion` and `ColumnTransformer` branches. A `FeatureUnion`
+  can also combine imputed values and missing-value indicators in each fold.
+
+- `GAFeatureSelectionCV` can use clusterers and transformers to evaluate feature
+  subsets, including without labels. Supply a scorer for a transformer that
+  lacks a native score. The selector returns the original selected columns.
+
+- A feature-selection pipeline can impute missing values inside a
+  `ColumnTransformer`. Each branch validates the columns it receives in
+  each fold, including when the selector is used with `refit=False`.
+
+- In DataFrame-preserving feature selection, a selector inside a pipeline can
+  return a NumPy array from mixed nullable and categorical columns. It preserves
+  large integer IDs and keeps distinct categories such as `None` and `np.nan`
+  in object columns.
+
+- `GAFeatureSelectionCV.score` accepts metadata requested by its objective
+  scorer, including per-row costs for held-out predictions. The selector keeps
+  its own sample-weight request for the outer evaluation. Both searches retain
+  the fitted scorer's requests when `set_params(scoring=...)` prepares the next fit.
+
+- Set `ensemble_sample_weight=True` to use either search as a weighted base
+  estimator in AdaBoost or bagging. Candidate and finalist folds exclude
+  zero-weight rows, including out-of-bag observations.
+
+- Both searches accept sparse multilabel indicator targets for compatible
+  classifiers such as `OneVsRestClassifier`. Training and scoring folds retain sparse labels.
+
+- With multiple metrics, `GASearchCV.score` accepts the metadata aliases of the
+  selected objective. Other metrics can request separate weights for cross-validation.
+
+- Both searches forward parameters for `predict_proba`, `predict_log_proba`
+  and `decision_function`. With metadata routing enabled, a classifier pipeline
+  inside either search can receive preprocessing metadata for held-out rows.
+
+- `GASearchCV.transform` and `inverse_transform` forward their parameters to the fitted winner.
+  For example, a searched `StandardScaler` can receive its `copy` option when
+  transforming new samples in a pipeline or restoring their original scale.
+
+- A pipeline ending in `GAFeatureSelectionCV(refit=False)` now exposes the
+  selector's transformation methods and leaves prediction and scoring to a
+  downstream estimator. Capability checks work before and after fitting.
+
+- With `scoring=None`, a refitted `GASearchCV` routes evaluation metadata to
+  the winning estimator. A pipeline can pass held-out sample weights when the
+  search replaces its final regressor with one that requests them.
+
+- Both searches accept separate metadata requests from the search and finalist
+  splitters. For example, a pipeline can pass patient IDs for candidate folds
+  and site IDs for finalist folds using `GroupKFold.set_split_request`.
+
+- A `GASearchCV` transformer in a pipeline now uses the winning transformer's
+  `fit_transform` for training rows. This preserves cross-fitting in
+  `TargetEncoder` and prevents a row's label from entering its own training encoding.
+
+- `GASearchCV.set_output` configures transformers inside candidate pipelines,
+  during finalist validation and on the refitted estimator. A searched
+  transformer can now be used in a `ColumnTransformer` configured for
+  pandas or Polars output.
+
+- Both searches route group labels to nested estimators and scorers that request
+  them. A wrapped `GridSearchCV` can use `GroupKFold` inside candidate and
+  finalist evaluation and during the final refit, even when the search and
+  finalist splitters use ungrouped folds.
+
+- A pipeline can route training weights to an outlier detector inside
+  `GASearchCV` while using the default anomaly scorer on unlabeled validation folds.
+  After refit, `pipeline.score(X)` returns the mean anomaly score. Pass
+  `sample_weight` to compute a weighted mean on the evaluation samples.
+
+- Both searches forward prediction arguments to the refitted estimator, including
+  `return_std` for Bayesian regression. Pipelines can route prediction metadata
+  using the fitted estimator's requests and aliases.
+
+- `ColumnTransformer.get_feature_names_out()` can report the columns produced
+  by a `GASearchCV` branch when its refitted transformer provides output names.
+
+- `GASearchCV` supports cloneable transformers and clusterers. A refitted
+  transformer can serve as a preprocessing step in a scikit-learn pipeline.
+  Supply a scoring callable for transformers without a default score.
+
+- A pipeline with `GAFeatureSelectionCV` can use grouped outer cross-validation
+  with ungrouped feature selection. An explicit `set_fit_request(groups=None)`
+  rejects routed group labels even when an inner splitter requests them.
+
+- With metadata routing enabled, `GASearchCV` receives group labels from a
+  pipeline or outer cross-validation when only its finalist splitter requests them.
+
+- `GASearchCV.feature_names_in_` exposes the original training column names
+  when the refitted estimator or pipeline records them.
+
+### Documentation
+
+- The stable documentation lives at `/stable/`. The current numbered URLs
+  redirect there, and older versions keep their own content. Page titles and
+  descriptions were revised for search results (#428, #429).
+- The homepage previews plots from the seeded gallery (#427). The budget and
+  resume tutorial uses the published package (#426). The generator help now
+  describes what `--check` runs (#403), and the site build accommodates
+  the growing set of versioned pages (#425).
+- New recipes cover nested preprocessing with named columns and compare
+  uniform and log-uniform integer searches at a fixed evaluation budget.
+
 ## 0.17.0
 
 ### Feature selection

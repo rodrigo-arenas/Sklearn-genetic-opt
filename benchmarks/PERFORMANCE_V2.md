@@ -2986,3 +2986,97 @@ checks and 5.97 s with blocks. The timings cover serial execution on one
 machine and three seeds per dataset. They support no uniform speedup from
 raising the estimator cost alone. Pass `--forest` to the same script to
 reproduce the [forest results](results/performance-v2/finalist-bound-forest.json).
+
+## Retrying discrete hyperparameter mutations
+
+The earlier DEAP mutation can draw the same parameter value as its parent.
+This experiment compares commit `4097e31` with the version that tries
+another axis on a parent copy or a previously scored proposal. Both versions
+use `offspring_diversity_retries=4` and the default diversity control. The
+default retry count of zero preserves the original mutation operator.
+
+Each search received **24 candidate CV evaluations**, with three folds per
+evaluation, six initial individuals, mutation probability 1 and crossover
+probability 0. The classification and regression trees used five discrete
+parameters, including weighted criterion and splitter choices. Search seeds
+11, 13, 17, 19 and 23 varied the proposals. The 25% holdout (seed 47), CV
+folds (seed 29) and tree seed (7) were fixed within each dataset. The holdout
+was scored after the CV winner was chosen. Both versions ran with Python 3.12.0,
+NumPy 2.5.5, SciPy 1.18.1, scikit-learn 1.9.1 and DEAP 1.4.4.
+
+Counts below sum over the two datasets and five seeds per cache setting.
+Mutation calls include offspring generated before the last evaluation batch
+was cut short. Evaluated rows include cache hits, and unique configurations
+are counted separately within each search.
+
+| Cache | Measure | Earlier | Retried |
+|---|---|---:|---:|
+| On | Mutations identical to their parent / mutation calls | 112 / 240 | 0 / 240 |
+| On | Evaluated rows / candidate CV evaluations | 246 / 240 | 241 / 240 |
+| On | Unique evaluated configurations | 240 | 240 |
+| Off | Mutations identical to their parent / mutation calls | 112 / 240 | 0 / 240 |
+| Off | Evaluated rows / candidate CV evaluations | 240 / 240 | 240 / 240 |
+| Off | Unique evaluated configurations | 235 | 239 |
+
+The five-seed score medians were the same with either cache setting.
+Balanced accuracy is maximized and mean absolute error (MAE) is minimized.
+
+| Dataset and metric | Earlier best CV | Retried best CV | Earlier holdout | Retried holdout | Holdout better / tied / worse |
+|---|---:|---:|---:|---:|---|
+| Breast cancer, balanced accuracy | 0.94421 | 0.94361 | 0.91394 | 0.91394 | 0 / 3 / 2 |
+| Diabetes, MAE | 48.25484 | 48.25484 | 51.29668 | 51.29668 | 2 / 3 / 0 |
+
+Retries reduced exact parent copies and recovered four distinct evaluations
+with caching disabled. Default diversity control already replaced most parent
+copies before evaluation. Neither dataset showed a median holdout gain on
+these splits. Compare the [per-seed results](results/performance-v2/mutation-retries.csv)
+using the [reproduction script](results/performance-v2/mutation-retries.py).
+Run the same script with `--source-root` pointing to each checkout and the same
+Python environment. It writes one CSV row per search.
+
+## Repeated children from uniform crossover
+
+We reused the preceding mutation experiment's tree search spaces, five seeds,
+splits, population of six, three folds and budget of 24 actual candidate CV
+evaluations per search. To isolate crossover, its probability was 1 and mutation
+probability was 0. All searches used `eaMuPlusLambda`, the default diversity
+control and four offspring retries. With this algorithm DEAP retains one child
+from each pair. We counted a parent copy when that retained proposal matched
+either input parent, before duplicate replacement. The 25% holdout was scored
+only after selecting the CV winner.
+
+The original policy at `07450db` retained the first child. The shipped policy
+prefers its sibling when only the first child has a cached score. A third,
+experimental policy also swaps one randomly chosen differing coordinate if
+the raw pair reproduces the parents and at least two coordinates differ.
+Counts sum over ten searches per cache setting. Each column had 240 actual
+CV evaluations per setting.
+
+| Measure | Original | Prefer unseen sibling | Also mix parent copies |
+|---|---:|---:|---:|
+| Parent copies / 240 crossover proposals, cache on | 88 | 88 | 17 |
+| Parent copies / 240 crossover proposals, cache off | 88 | 88 | 17 |
+| Rows served from cache, cache on | 3 | 2 | 2 |
+| Distinct configurations fitted, cache on | 240 | 240 | 240 |
+| Distinct configurations fitted, cache off | 238 | 238 | 235 |
+
+The sibling preference used an already-generated child. In the diabetes search
+with seed 19 it removed one cache hit. Every seed retained its original best
+CV and holdout score. Both cache settings gave the same five-seed medians.
+
+| Dataset and metric | Original best CV / holdout | Prefer sibling best CV / holdout | Also mix copies best CV / holdout |
+|---|---:|---:|---:|
+| Breast cancer, balanced accuracy (higher is better) | 0.94421 / 0.91614 | 0.94421 / 0.91614 | 0.94548 / 0.90839 |
+| Diabetes, MAE (lower is better) | 48.00895 / 51.29668 | 48.00895 / 51.29668 | 48.43022 / 51.29668 |
+
+Forced mixing lowered held-out balanced accuracy on four seeds and tied on one.
+It improved held-out diabetes MAE on one seed and tied on four. We kept forced
+mixing in the benchmark only. These counts and scores describe two datasets
+on one held-out split each.
+
+See the [per-search results](results/performance-v2/crossover-retries.csv).
+Pass `--operator crossover` to the [shared runner](results/performance-v2/mutation-retries.py)
+with `--source-root` set first to the original checkout and then to the updated
+checkout. Add `--mix-parent-copies` on the updated checkout to reproduce the
+experimental column. The Python and dependency versions match the mutation
+experiment above.

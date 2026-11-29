@@ -66,7 +66,10 @@ def _convert_scipy_distribution(parameter, distribution):
 
     if name == "randint":
         low, high = _bounds_from_args(parameter, args, kwds, ("low", "high"))
-        return Integer(int(low), int(high) - 1)
+        loc = kwds.get("loc", args[2] if len(args) > 2 else 0)
+        if not np.isfinite(loc) or loc != int(loc):
+            raise ValueError(f"{parameter} needs an integer loc to convert scipy.stats.randint")
+        return Integer(int(low) + int(loc), int(high) - 1 + int(loc))
 
     if name == "uniform":
         loc = kwds.get("loc", args[0] if len(args) >= 1 else 0)
@@ -75,7 +78,17 @@ def _convert_scipy_distribution(parameter, distribution):
 
     if name in {"loguniform", "reciprocal"}:
         lower, upper = _bounds_from_args(parameter, args, kwds, ("a", "b"))
-        return Continuous(float(lower), float(upper), distribution="log-uniform")
+        loc = kwds.get("loc", args[2] if len(args) > 2 else 0)
+        if loc != 0:
+            raise ValueError(
+                f"{parameter} uses scipy.stats.{name} with nonzero loc. "
+                "A shifted log-uniform distribution cannot be represented by a native "
+                "log-uniform dimension. Supply explicit candidate values instead."
+            )
+        scale = float(kwds.get("scale", args[3] if len(args) > 3 else 1))
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError(f"{parameter} needs a finite positive scale for scipy.stats.{name}")
+        return Continuous(float(lower) * scale, float(upper) * scale, distribution="log-uniform")
 
     raise ValueError(
         f"{parameter} uses scipy.stats.{name}, which cannot be converted automatically. "
@@ -87,10 +100,6 @@ def _convert_scipy_distribution(parameter, distribution):
 
 
 def _bounds_from_args(parameter, args, kwds, names):
-    if all(name in kwds for name in names):
-        return kwds[names[0]], kwds[names[1]]
-
-    if len(args) >= 2:
-        return args[0], args[1]
-
-    raise ValueError(f"{parameter} distribution must define {names[0]} and {names[1]} bounds")
+    if any(index >= len(args) and name not in kwds for index, name in enumerate(names)):
+        raise ValueError(f"{parameter} distribution must define {names[0]} and {names[1]} bounds")
+    return tuple(kwds[name] if name in kwds else args[index] for index, name in enumerate(names))

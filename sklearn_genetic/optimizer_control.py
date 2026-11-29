@@ -189,34 +189,49 @@ def local_search_enabled(estimator):
     return getattr(estimator, "local_search", False)
 
 
-def finite_search_space_size(estimator, limit):
-    """Count reachable cached configurations only when coverage is possible."""
-    if not getattr(estimator, "use_cache", False):
+def finite_search_space_size(estimator, limit, *, restricted_choices=None, seeds=()):
+    """Count the declared space, or sampleable rows plus distinct seeds for initialization."""
+    if not restricted_choices and not getattr(estimator, "use_cache", False):
         return None
     if hasattr(estimator, "space"):
+        space = estimator.space
         size = 1
-        for name, dimension in estimator.space.param_grid.items():
+        seed_only = set()
+        for axis, (name, dimension) in enumerate(space.param_grid.items()):
             if isinstance(dimension, Integer):
                 size *= dimension.upper - dimension.lower + 1
             elif isinstance(dimension, Categorical):
-                choices = {
-                    _nan_category_key(value) or _hashable_key(value) for value in dimension.choices
-                }
-                if any(not _definite_equality(value, value) for value in choices):
+                values = dimension.choices
+                restricted = restricted_choices and name in restricted_choices
+                if restricted:
+                    values = [values[index] for index in restricted_choices[name]]
+                choices = {_nan_category_key(value) or _hashable_key(value) for value in values}
+                # Initialization draws the original choice objects, so sets can
+                # match a sentinel such as pandas.NA by identity. Persisted
+                # evaluations still need keys that compare equal after copying.
+                if not restricted_choices and any(
+                    not _definite_equality(value, value) for value in choices
+                ):
                     return None
-                if name in estimator.space._typed_categories:
-                    choices = {
-                        estimator.space._category_key(name, value) for value in dimension.choices
-                    }
+                if name in space._typed_categories:
+                    choices = {space._category_key(name, value) for value in values}
                 size *= len(choices)
+                if restricted:
+                    # A warm start or estimator default can lie outside several
+                    # sampled axes. Count its row only once in the retry limit.
+                    seed_only.update(
+                        i
+                        for i, row in enumerate(seeds)
+                        if space._category_key(name, row[axis]) not in choices
+                    )
             elif isinstance(dimension, Continuous):
                 if dimension.lower != dimension.upper:
                     return None
             else:
                 return None
-            if size > limit:
+            if size + len(seed_only) > limit:
                 return None
-        return size
+        return size + len(seed_only)
     if hasattr(estimator, "n_features"):
         maximum = int(estimator.max_features or estimator.n_features)
         size = 0
@@ -269,17 +284,24 @@ def differential_offspring(population, toolbox, estimator, crossover, mutation):
             else:
                 lower, upper = dimension.lower, dimension.upper
                 continuous = isinstance(dimension, Continuous)
+                log_integer = (
+                    isinstance(dimension, Integer) and dimension.distribution == "log-uniform"
+                )
                 if continuous:
                     interval = real_intervals.get(gene)
                     units = [
                         encode_real(dimension, parent[gene], interval=interval)
                         for parent in (a, b, c)
                     ]
+                elif log_integer:
+                    units = [dimension._to_unit(parent[gene]) for parent in (a, b, c)]
                 else:
                     units = [(parent[gene] - lower) / (upper - lower) for parent in (a, b, c)]
                 unit = float(np.clip(units[0] + 0.8 * (units[1] - units[2]), 0.0, 1.0))
                 if continuous:
                     trial[gene] = decode_real(dimension, unit, interval=interval)
+                elif log_integer:
+                    trial[gene] = dimension._from_unit(unit)
                 else:
                     trial[gene] = lower + int(round(unit * (upper - lower)))
         if random.random() < mutation:
@@ -292,6 +314,8 @@ def differential_offspring(population, toolbox, estimator, crossover, mutation):
 
 def _bounded_integer_neighbor(dimension, value, radius):
     value = dimension._round_and_clip(value)
+    if dimension.distribution == "log-uniform":
+        return _bounded_log_integer_neighbor(dimension, value, radius)
     step = max(1, int(np.ceil((dimension.upper - dimension.lower) * radius)))
     lower = max(dimension.lower, value - step)
     upper = min(dimension.upper, value + step)
@@ -300,6 +324,26 @@ def _bounded_integer_neighbor(dimension, value, radius):
     # Draw uniformly from all neighbors without allocating the integer interval.
     sampled = random.randint(lower, upper - 1)
     return sampled + (sampled >= value)
+
+
+def _bounded_log_integer_neighbor(dimension, value, radius):
+    left, right = dimension._log_unit_bin(value)
+    center = (left + right) / 2
+    lower, upper = max(0.0, center - radius), min(1.0, center + radius)
+    below, above = max(0.0, left - lower), max(0.0, upper - right)
+    if not (below or above):
+        # Keep the minimum one-integer step when the radius stays in this bin.
+        if value == dimension.lower:
+            return min(dimension.upper, value + 1)
+        if value == dimension.upper:
+            return value - 1
+        return value + random.choice((-1, 1))
+
+    # Sample both sides proportionally to their length, excluding the current bin.
+    draw = random.random() * (below + above)
+    if below and (not above or draw < below):
+        return min(value - 1, dimension._from_unit(lower + draw))
+    return max(value + 1, dimension._from_unit(right + (draw - below)))
 
 
 def _bounded_continuous_neighbor(dimension, value, radius):

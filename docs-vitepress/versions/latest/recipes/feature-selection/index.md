@@ -1,6 +1,6 @@
 ---
 title: Feature Selection Recipes
-description: "Four copy-paste recipes for GAFeatureSelectionCV: high-dimensional data, select-then-tune, a feature-count penalty scorer and leakage-free CV evaluation."
+description: "Use GAFeatureSelectionCV on high-dimensional data and named DataFrame columns. Combine selection with pipeline tuning, custom scoring and held-out evaluation."
 ---
 
 :::warning Development version
@@ -9,11 +9,12 @@ You are reading the **latest (dev)** docs. For the stable version, see [stable](
 
 # Feature Selection Recipes
 
-Four copy-paste recipes for wrapper-based feature selection with `GAFeatureSelectionCV`.
+Use `GAFeatureSelectionCV` to select a feature subset, tune a model for that subset and evaluate it on held-out rows.
 
 | Recipe | Problem | Time |
 |--------|---------|------|
 | [High-Dimensional Feature Selection](./high-dimensional) | 100+ features | 7 min |
+| [Select DataFrame Columns and Tune a Pipeline Together](./nested-column-search) | Tune preprocessing and ridge regression for each candidate feature subset | 5 min |
 | [Two-Stage Select-Then-Tune](./select-then-tune) | Feature selection + hyperparameter tuning | 9 min |
 | [Custom Feature-Count Penalty Scorer](./custom-scorer) | Balance features vs score | 8 min |
 | [Leakage-Free CV Selection](./cv-selection) | Prevent data leakage | 7 min |

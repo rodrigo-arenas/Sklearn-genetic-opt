@@ -1,7 +1,9 @@
 import logging
 import pickle
+from contextlib import contextmanager, nullcontext
 from copy import copy
 from dataclasses import fields
+from functools import wraps
 from numbers import Integral
 from time import perf_counter
 
@@ -11,8 +13,16 @@ from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted
 
+try:
+    from sklearn.callback import CallbackSupportMixin, with_callbacks
+except ModuleNotFoundError as exc:  # scikit-learn < 1.9
+    if exc.name != "sklearn.callback":
+        raise
+    CallbackSupportMixin = object
+    with_callbacks = None
+
 from .config import EvolutionConfig, OptimizationConfig, RuntimeConfig
-from .schedules.validations import check_adapter
+from .schedules.validations import check_adapter, validate_adapter
 
 logger = logging.getLogger(__name__)
 _GROUPED_PARAMETERS = {
@@ -120,7 +130,84 @@ def history_record(history, index):
     return {key: values[index] for key, values in history.items()}
 
 
-class GeneticEstimatorMixin:
+def _callback_metadata(params):
+    weight = params.get("sample_weight")
+    return None if weight is None else {"sample_weight": weight}
+
+
+def _with_sklearn_fit_callbacks(method):
+    if with_callbacks is None:
+        return method
+
+    @wraps(method)
+    @with_callbacks
+    def fit(self, X, y=None, *args, **params):
+        # Native pipeline propagation registers observers on the receiving estimator.
+        # With no observers the winner can still run callbacks registered on itself.
+        if not getattr(self, "_skl_callbacks", None):
+            return method(self, X, y, *args, **params)
+        root = self._init_callback_context(max_subtasks=1 + bool(self.refit))
+        data = dict(estimator=self, X=X, y=y, metadata=_callback_metadata(params))
+        root.call_on_fit_task_begin(**data)
+        result = method(self, X, y, *args, **params)
+        # A shallow copy already has the winning model and, for selection, its mask.
+        root.call_on_fit_task_end(**data, reconstruction_attributes={} if self.refit else None)
+        return result
+
+    return fit
+
+
+class _RuntimeAttribute:
+    """Keep a historical name writable while storing fit results separately from parameters."""
+
+    def __init__(self, storage):
+        self.storage = storage
+
+    def __set_name__(self, owner, name):
+        self.name = name
+        owner._runtime_attributes = {
+            **getattr(owner, "_runtime_attributes", {}),
+            name: self.storage,
+        }
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        state = vars(instance)
+        if self.storage in state:
+            return state[self.storage]
+        initial = state.get("_initial_evolution")
+        if initial is not None:
+            if self.name == "fitness_cache":
+                return initial.setdefault("fitness_cache", {})
+            if self.name in initial:
+                if self.name in ("crossover_adapter", "mutation_adapter"):
+                    initial[self.name] = check_adapter(initial[self.name])
+                return initial[self.name]
+        raise AttributeError(self.name)
+
+    def __set__(self, instance, value):
+        vars(instance)[self.storage] = value
+
+    def __delete__(self, instance):
+        if self.storage not in vars(instance):
+            raise AttributeError(self.name)
+        del vars(instance)[self.storage]
+
+
+class GeneticEstimatorMixin(CallbackSupportMixin):
+    crossover_adapter = _RuntimeAttribute("_crossover_adapter")
+    mutation_adapter = _RuntimeAttribute("_mutation_adapter")
+    fitness_cache = _RuntimeAttribute("_fitness_cache")
+    criteria_sign = _RuntimeAttribute("_criteria_sign")
+    callbacks = _RuntimeAttribute("_callbacks")
+    toolbox = _RuntimeAttribute("_toolbox")
+    refit_metric = _RuntimeAttribute("refit_metric_")
+    metrics_list = _RuntimeAttribute("metrics_list_")
+    history = _RuntimeAttribute("history_")
+    logbook = _RuntimeAttribute("logbook_")
+    hof = _RuntimeAttribute("hof_")
+
     # ``hof`` is a DEAP HallOfFame but is part of the public, user-facing
     # result surface, so it is deliberately NOT excluded: it is plain
     # picklable data and ``test_estimator_serialization`` asserts on it.
@@ -132,6 +219,9 @@ class GeneticEstimatorMixin:
         "_optimizer_snapshot",
         "_population_pool",
         "_unrecorded_search_cv_calls",
+        "_callback_fit_ctx",
+        "_skl_callbacks_to_teardown",
+        "_parent_callback_ctx",
     }
 
     # Contract for the two serialization paths (see #297):
@@ -199,7 +289,24 @@ class GeneticEstimatorMixin:
             params["final_selection_cv"] = (
                 getattr(config, "final_selection_cv", None) if direct_cv is None else direct_cv
             )
-        result = super().set_params(**params)
+        fitted_template = self.estimator if "best_estimator_" in vars(self) else None
+        nested = [
+            key.removeprefix("estimator__") for key in params if key.startswith("estimator__")
+        ]
+        previous = (
+            fitted_template.get_params(deep=True) if fitted_template is not None and nested else {}
+        )
+        try:
+            result = super().set_params(**params)
+        finally:
+            # sklearn can apply a replacement before rejecting another parameter.
+            # Reassigning the same object preserves the fitted winner's training methods.
+            if fitted_template is not None and self.estimator is not fitted_template:
+                self._training_template_changed = True
+            elif previous:
+                current = fitted_template.get_params(deep=True)
+                if any(previous.get(name) is not current.get(name) for name in nested):
+                    self._training_template_changed = True
         if update_final_cv:
             self._explicit_finalist_cv = direct_cv
         return result
@@ -228,8 +335,16 @@ class GeneticEstimatorMixin:
         result = super(GeneticEstimatorMixin, source).__sklearn_clone__()
         result.set_params(**clone(groups, safe=False))
         if "evolution_config" in groups:
-            result._configure_adapters()
+            result._prepare_evolution()
         return result
+
+    def _prepare_evolution(self):
+        validate_adapter(self.crossover_probability)
+        validate_adapter(self.mutation_probability)
+        initial = vars(self).setdefault("_initial_evolution", {})
+        initial.update(
+            crossover_adapter=self.crossover_probability, mutation_adapter=self.mutation_probability
+        )
 
     def _configure_adapters(self):
         self.crossover_adapter = check_adapter(self.crossover_probability)
@@ -237,28 +352,52 @@ class GeneticEstimatorMixin:
 
     def __getstate__(self):
         """Exclude unpicklable DEAP internals from the serialized state."""
-        return {
-            key: value
-            for key, value in self.__dict__.items()
-            if key not in self._volatile_pickle_attrs
-        }
+        state = vars(self).copy()
+        for name, storage in self._runtime_attributes.items():
+            if storage in state:
+                state[name] = state.pop(storage)
+        for name in self._volatile_pickle_attrs:
+            state.pop(name, None)
+        initial = state.pop("_initial_evolution", None)
+        if initial is not None:
+            # Preserve the on-disk representation without changing the live estimator.
+            for name, value in initial.items():
+                if name not in state:
+                    state[name] = (
+                        check_adapter(value)
+                        if name in ("crossover_adapter", "mutation_adapter")
+                        else value
+                    )
+            state.setdefault("fitness_cache", {})
+        # Nested searches also contribute to joblib hashes in older checkpoints.
+        if state.get("ensemble_sample_weight") is False:
+            del state["ensemble_sample_weight"]
+        return state
 
     def __setstate__(self, state):
         """Restore instance state, leaving DEAP attrs unset (rebuilt on fit)."""
         state = dict(state)
         self._clear_fit_details()
         for key in self._volatile_pickle_attrs | {
+            "_initial_evolution",
             "X_",
             "y_",
             "groups_",
             "_fit_params",
             "_cv_splits",
             "_explicit_finalist_cv",
+            "_sklearn_output_config",
         }:
-            self.__dict__.pop(key, None)
+            self.__dict__.pop(self._runtime_attributes.get(key, key), None)
         self.optimizer_backend = "deap"
         self.objective_metric = None
-        self.__dict__.update(state)
+        self.ensemble_sample_weight = False
+        self._update_saved_attributes(state)
+
+    def _update_saved_attributes(self, state):
+        vars(self).update(
+            (self._runtime_attributes.get(name, name), value) for name, value in state.items()
+        )
 
     def _clear_fit_details(self):
         for name in (
@@ -269,10 +408,18 @@ class GeneticEstimatorMixin:
             "search_space_exhausted_",
             "feature_names_in_",
             "_preserved_dataframe_",
+            "_selection_input_",
+            "_recovered_selection_input",
+            "_object_feature_values_",
+            "_mask_fit_metadata",
+            "_training_template_changed",
             "history",
             "cv_results_",
             "scorer_",
+            "_uses_estimator_score",
             "multimetric_",
+            "refit_metric",
+            "metrics_list",
             "n_splits_",
             "logbook",
             "hof",
@@ -290,7 +437,7 @@ class GeneticEstimatorMixin:
             "best_score_",
             "final_selection_results_",
         ):
-            self.__dict__.pop(name, None)
+            self.__dict__.pop(self._runtime_attributes.get(name, name), None)
 
     def _serializable_state(self):
         """Backward-compatible accessor for save/load internals."""
@@ -315,6 +462,8 @@ class GeneticEstimatorMixin:
                 state["population_config"] = population_config
         if self.objective_metric is not None:
             state["objective_metric"] = self.objective_metric
+        if self.ensemble_sample_weight:
+            state["ensemble_sample_weight"] = True
         for key, default in self._checkpoint_optional_defaults.items():
             state[key] = getattr(self, key, default)
         return state
@@ -370,7 +519,7 @@ class GeneticEstimatorMixin:
         try:
             if isinstance(checkpoint_data, dict) and "estimator_state" in checkpoint_data:
                 state = checkpoint_data["estimator_state"]
-                if "_candidate_rows" not in state:
+                if "_candidate_rows" not in state and checkpoint_data["logbook"] is not None:
                     state = {**state, "logbook": checkpoint_data["logbook"]}
             else:
                 # Raw instance written with ``pickle.dump(self, f)``; its DEAP
@@ -399,12 +548,41 @@ class GeneticEstimatorMixin:
         )
 
         checkpoint = load_search_checkpoint(self.callbacks, optimizer)
+        if checkpoint is not None and checkpoint.get("candidate_transform_output") != getattr(
+            self, "_candidate_transform_output", None
+        ):
+            raise ValueError(
+                "Candidate set_output configuration differs from the checkpoint. "
+                "Restore the saved output format or use a new checkpoint path."
+            )
+        self._route_candidate_groups = checkpoint is None or checkpoint.get(
+            "routes_candidate_groups", False
+        )
         restore_legacy_outlier_target(self, checkpoint)
         if optimizer is None:
             return checkpoint, deap_checkpoint_data(self, checkpoint)
         from ._backend_runtime import checkpoint_context
 
         return checkpoint, checkpoint_context(self, optimizer, checkpoint)
+
+    @contextmanager
+    def _fit_callback_task(self, name, recipient=None, *, params=None):
+        root = getattr(self, "_callback_fit_ctx", None)
+        if root is None:
+            yield
+            return
+        task = root.subcontext(task_name=name)
+        metadata = _callback_metadata(self._fit_params if params is None else params)
+        data = dict(estimator=self, X=self.X_, y=self.y_, metadata=metadata)
+        propagation = (
+            task.propagate_callback_context(recipient)
+            if hasattr(recipient, "set_callbacks")
+            else nullcontext()
+        )
+        with propagation:
+            task.call_on_fit_task_begin(**data)
+            yield
+        task.call_on_fit_task_end(**data)
 
     def _run_optimizer(self, optimizer, runtime, checkpoint, context):
         previous_calls = self.fit_stats_.get("cross_validate_calls", 0)
@@ -449,13 +627,13 @@ class GeneticEstimatorMixin:
 
     def __getattr__(self, name):
         # Historical result objects are materialized only when explicitly requested.
-        if name == "logbook" and "_candidate_rows" in vars(self):
+        if name in ("logbook", "logbook_") and "_candidate_rows" in vars(self):
             from ._deap_backend import legacy_logbook
 
             self.logbook = legacy_logbook(self._candidate_rows)
             self._candidate_rows = self.logbook.chapters["parameters"]
             return self.logbook
-        if name == "hof" and "_feature_elites" in vars(self):
+        if name in ("hof", "hof_") and "_feature_elites" in vars(self):
             from ._deap_backend import legacy_feature_archive
 
             self.hof = legacy_feature_archive(*self._feature_elites)
@@ -548,16 +726,22 @@ class GeneticEstimatorMixin:
 
     @property
     def _fitted(self):
-        if not hasattr(self, "best_estimator_"):
+        if (
+            not self.refit
+            or not getattr(self, "history", None)
+            or not hasattr(self, "best_estimator_")
+        ):
             return False
+        if hasattr(self, "refit_time_"):
+            # Both searches publish the winner only after its refit succeeds.
+            # Stateless transformers need not expose fitted attributes.
+            return True
+        # Older saved results may predate the recorded refit time.
         try:
             check_is_fitted(self.best_estimator_)
-            is_fitted = True
         except NotFittedError:
-            is_fitted = False
-
-        has_history = hasattr(self, "history") and bool(self.history)
-        return all([is_fitted, has_history, self.refit])
+            return False
+        return True
 
     def __getitem__(self, index):
         check_is_fitted(self, "history")

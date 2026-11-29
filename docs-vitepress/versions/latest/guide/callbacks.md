@@ -43,6 +43,46 @@ DEAP skips local refinement when this happens. Configured finalist validation
 and refit still run after `on_end`. See the
 [DEAP stopping example](../tutorials/optimizer-backends#stop-deap-with-local-refinement-enabled).
 
+## Observe a fit with scikit-learn callbacks
+
+With scikit-learn 1.9 or later, register a native callback with
+`set_callbacks` on either genetic estimator. The example records the training
+accuracy of the refitted classifier and looks up its cross-validation score.
+
+```python
+from sklearn.callback import ScoringMonitor
+from sklearn.datasets import load_iris
+from sklearn.tree import DecisionTreeClassifier
+from sklearn_genetic import GASearchCV
+from sklearn_genetic.space import Integer
+
+X, y = load_iris(return_X_y=True)
+monitor = ScoringMonitor(scoring="accuracy")
+search = GASearchCV(
+    DecisionTreeClassifier(random_state=11),
+    param_grid={"max_depth": Integer(1, 4)},
+    cv=3, population_size=4, generations=1, random_state=11, verbose=False,
+)
+search.set_callbacks(monitor).fit(X, y)
+training_accuracy = monitor.get_logs().data[0]["accuracy"]
+cv_accuracy = search.best_score_
+```
+
+Native observers receive events for the whole fit, the optimizer search and
+the optional full-data refit. The fit events include training features,
+targets and any supplied `sample_weight`. With `refit=True`, a callback
+that requests `fitted_estimator` at the end of the fit can evaluate the
+completed search on the original columns. With `refit=False`, the optimizer
+still reports its progress and the refit phase is omitted.
+If metadata routing is enabled and the monitor should use sample weights,
+request them on its scorer, for example with
+`make_scorer(accuracy_score).set_score_request(sample_weight=True)`.
+
+A callback registered on an enclosing scikit-learn pipeline can propagate
+to the search and into a callback-aware winning estimator according to its
+`max_propagation_depth`. Use the genetic `fit(..., callbacks=[...])`
+argument for generation-level notifications, early stopping and checkpoints.
+
 ## Built-in Callbacks
 
 ### ProgressBar

@@ -20,6 +20,20 @@ scikit-learn `Pipeline` objects let you chain preprocessing steps and an estimat
 - Completed [Basic Usage](./basic-usage)
 - Familiarity with `sklearn.pipeline.Pipeline`
 
+## Choose where the search belongs
+
+| If you need to… | Put the search here | What happens during fitting |
+| --- | --- | --- |
+| Tune preprocessing together with the final model | Wrap the whole pipeline in `GASearchCV` | Scalers, encoders and models fit on each candidate's training fold. [Choose a configured step](../examples/conditional-pipeline-choices). |
+| Tune a transformer used by a downstream estimator | Put a refitted `GASearchCV` in an intermediate pipeline step | The winning transformer's training output reaches the next step, including when the transformer uses cross-fitting. [Tune a preprocessing step](../api/gasearchcv#tune-a-preprocessing-step). |
+| Select input columns before training the final model | Use `GAFeatureSelectionCV(refit=False)` as a pipeline step | The selector learns a mask and transforms rows for the next estimator. [Use a selector without refitting](../api/gafeatureselectioncv#use-the-selector-in-a-pipeline-without-refitting). |
+| Tune a model separately for each proposed feature subset | Wrap a native `GridSearchCV` in `GAFeatureSelectionCV` | Inner folds choose the preprocessing and model settings. An outer validation fold scores the subset and its tuned model. [Run the mixed-column regression recipe](../recipes/feature-selection/nested-column-search). |
+
+For observations that share a patient, device or account, configure the group
+splitter at each validation level that needs independent groups. For training
+weights and held-out scoring weights, configure each recipient's metadata request.
+[Group labels in nested validation](./understand-cv#group-labels-in-pipelines-and-nested-validation) and [separate training and validation weights](./understand-cv#separate-training-and-validation-weights).
+
 ## Parameter Naming Inside a Pipeline
 
 Pipeline parameters follow the pattern `stepname__paramname` (two underscores). The step name is the string you assigned when creating the pipeline:

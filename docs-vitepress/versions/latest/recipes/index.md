@@ -29,18 +29,18 @@ Recipes are short, copy-paste ready solutions to specific problems. Each recipe 
 | [Tune XGBClassifier](./classification/xgboost-classifier) | 9 params, CPU oversubscription fix, `n_jobs=1` |
 | [Tune LGBMClassifier](./classification/lightgbm-classifier) | `num_leaves`/`max_depth` interaction |
 | [Tune CatBoostClassifier](./classification/catboost-classifier) | Categorical columns, `bagging_temperature` |
-| [Tune HistGradientBoostingClassifier](./classification/histgbm-classifier) | Fast sklearn GBM, `max_leaf_nodes` |
+| [Tune HistGradientBoostingClassifier](./classification/histgbm-classifier) | Sample `max_leaf_nodes` on a log scale for histogram gradient boosting |
 | [Tune ExtraTreesClassifier](./classification/extra-trees-classifier) | High variance vs RF, `max_features` |
 
 ## Regression
 
 | Recipe | What it solves |
 |--------|---------------|
-| [Tune RandomForestRegressor](./regression/random-forest-regressor) | `min_samples_leaf` vs `min_samples_split`, MAE scoring |
+| [Tune RandomForestRegressor](./regression/random-forest-regressor) | Tune forest smoothness with log-uniform `min_samples_leaf` and MAE scoring |
 | [Tune XGBRegressor](./regression/xgboost-regressor) | Regression with custom `eval_metric` |
 | [Tune LGBMRegressor](./regression/lightgbm-regressor) | RMSE scoring, `min_child_samples` |
 | [Tune CatBoostRegressor](./regression/catboost-regressor) | Regression with ordered boosting |
-| [Tune SGDRegressor](./regression/sgd-regressor) | `learning_rate`/`eta0` interaction, log-uniform |
+| [Tune SGDRegressor](./regression/sgd-regressor) | Tune the learning rate and a log-uniform epoch cap inside a pipeline |
 | [Tune ElasticNet](./regression/elasticnet) | `l1_ratio`/`alpha` interaction, log-uniform |
 
 ## Feature Selection
@@ -48,6 +48,7 @@ Recipes are short, copy-paste ready solutions to specific problems. Each recipe 
 | Recipe | What it solves |
 |--------|---------------|
 | [Select Features on 50+ Columns](./feature-selection/high-dimensional) | Threshold strategy for large feature sets |
+| [Tune a Pipeline for Each Feature Subset](./feature-selection/nested-column-search) | Select named DataFrame columns and tune a ridge pipeline inside each training fold |
 | [Combine Feature Selection + Hyperparameter Tuning](./feature-selection/select-then-tune) | Two-stage: select features, then retune |
 | [Use a Custom Scorer for Feature Selection](./feature-selection/custom-scorer) | Wrap `roc_auc` with a feature-count penalty |
 | [Feature Selection with Cross-Validation](./feature-selection/cv-selection) | Per-fold selection to avoid leakage |
@@ -83,6 +84,7 @@ Recipes are short, copy-paste ready solutions to specific problems. Each recipe 
 
 | Recipe | What it solves |
 |--------|---------------|
+| [Compare Integer Search Distributions](./advanced/compare-integer-distributions) | Compare uniform and log-uniform sampling at a fixed evaluation budget |
 | [Seed a Search with Known-Good Params](./advanced/warm-start) | `warm_start_configs` to skip cold start |
 | [Stop Early When Fitness Plateaus](./advanced/early-stopping-consecutive) | `ConsecutiveStopping` callback setup |
 | [Stop After a Time Budget](./advanced/time-budget) | `TimerStopping` for wall-clock limits |

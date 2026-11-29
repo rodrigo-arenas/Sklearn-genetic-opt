@@ -87,8 +87,8 @@ def test_wrong_boundaries(data_object, parameters, message):
         ),
         (
             Integer,
-            {"lower": 2, "upper": 10, "distribution": "log-uniform"},
-            "distribution must be one of ['uniform'], got log-uniform instead",
+            {"lower": 2, "upper": 10, "distribution": "normal"},
+            "distribution must be one of ['uniform', 'log-uniform'], got normal instead",
         ),
         (
             Continuous,
@@ -492,6 +492,37 @@ def test_from_sklearn_space_converts_lists_and_scipy_distributions():
     assert converted["already_native"] is native_dimension
 
 
+@pytest.mark.parametrize(
+    "frozen",
+    [
+        stats.randint(2, 7, 3),
+        stats.randint(2, high=7, loc=-2),
+        stats.loguniform(1, 100, 0, 0.5),
+        stats.reciprocal(1, b=100, scale=4),
+        stats.loguniform(0.1, b=0.3, scale=np.float32(3)),
+    ],
+)
+def test_converted_scipy_dimensions_preserve_support_and_sampling_law(frozen):
+    dimension = from_sklearn_space({"parameter": frozen})["parameter"]
+    assert (dimension.lower, dimension.upper) == pytest.approx(frozen.support())
+    if isinstance(dimension, Continuous):
+        assert dimension.distribution == "log-uniform"
+        assert np.sqrt(dimension.lower * dimension.upper) == pytest.approx(frozen.median())
+
+
+@pytest.mark.parametrize(
+    ("frozen", "reason"),
+    [
+        (stats.loguniform(1, 10, loc=1), "nonzero loc"),
+        (stats.randint(1, 5, loc=0.5), "integer loc"),
+        (stats.loguniform(-1, -2, scale=-1), "positive scale"),
+    ],
+)
+def test_converter_explains_unrepresentable_scipy_parameters(frozen, reason):
+    with pytest.raises(ValueError, match=f"parameter.*{reason}"):
+        from_sklearn_space({"parameter": frozen})
+
+
 def test_from_sklearn_space_converts_keyword_scipy_distributions():
     converted = from_sklearn_space(
         {
@@ -568,6 +599,40 @@ def test_log_uniform_accepts_positive_lower_bound():
 
 def test_seeded_fixed_log_dimension_samples_its_only_value():
     assert Continuous(0.01, 0.01, distribution="log-uniform", random_state=0).sample() == 0.01
+
+
+def test_log_uniform_integer_samples_follow_log_bin_probabilities():
+    dimension = Integer(2, 99, distribution="log-uniform", random_state=19)
+    draws = np.random.default_rng(19).random(2048)
+    expected = np.floor(2 * np.exp(draws * np.log(100 / 2))).astype(int).tolist()
+
+    samples = [dimension.sample() for _ in draws]
+
+    assert samples == expected
+    assert all(type(value) is int for value in samples)
+    assert {min(samples), max(samples)} == {2, 99}
+
+
+@pytest.mark.parametrize("width", [0, 1])
+def test_log_uniform_integer_sampling_preserves_large_exact_values(width):
+    lower = 10**400 + 1
+    dimension = Integer(lower, lower + width, distribution="log-uniform", random_state=19)
+    assert {dimension.sample() for _ in range(16)} == set(range(lower, lower + width + 1))
+
+
+@pytest.mark.parametrize(
+    "bounds, message",
+    [
+        ((0, 0), "lower bound must be greater than zero"),
+        ((-2, 10), "lower bound must be greater than zero"),
+        ((1, 2**47), "too wide for floating-point optimizer coordinates"),
+        ((1, 10**400), "too wide for floating-point optimizer coordinates"),
+    ],
+    ids=["zero-singleton", "negative-lower", "narrow-upper-bins", "many-bins"],
+)
+def test_log_uniform_integer_rejects_unsupported_bounds(bounds, message):
+    with pytest.raises(ValueError, match=message):
+        Integer(*bounds, distribution="log-uniform")
 
 
 @pytest.mark.parametrize("bound", [2**80 + 1, -(2**80 + 1)])

@@ -28,6 +28,7 @@ def validate_scipy_backend(estimator):
             continue
         if isinstance(dim, Integer) and (
             dim.upper == dim.lower
+            or dim.distribution == "log-uniform"
             or (-(2**63) <= dim.lower <= dim.upper < 2**63 and dim.upper - dim.lower < 2**52)
         ):
             continue
@@ -43,7 +44,7 @@ def _encode(dim, value, interval):
     if isinstance(dim, Categorical):
         return (dim._choice_index(value) + 0.5) / len(dim.choices)
     if isinstance(dim, Integer):
-        return (int(value) - dim.lower + 0.5) / (dim.upper - dim.lower + 1)
+        return dim._to_unit(value)
     return encode_real(dim, value, interval=interval)
 
 
@@ -51,7 +52,7 @@ def _decode(dim, value, interval):
     if isinstance(dim, Categorical):
         return dim.choices[min(int(value * len(dim.choices)), len(dim.choices) - 1)]
     if isinstance(dim, Integer):
-        return min(dim.lower + int(value * (dim.upper - dim.lower + 1)), dim.upper)
+        return dim._from_unit(value)
     return decode_real(dim, value, interval=interval)
 
 

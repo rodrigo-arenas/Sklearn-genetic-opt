@@ -78,6 +78,12 @@ class ModelCheckpoint(BaseCallback):
             checkpoint_data["enable_metadata_routing"] = bool(
                 get_config()["enable_metadata_routing"]
             )
+            output = getattr(estimator, "_candidate_transform_output", None)
+            if output is not None:
+                checkpoint_data["candidate_transform_output"] = output
+            checkpoint_data["routes_candidate_groups"] = getattr(
+                estimator, "_route_candidate_groups", True
+            )
             checkpoint_data["preserves_missing_outlier_target"] = not getattr(
                 estimator, "_uses_legacy_outlier_target", False
             )

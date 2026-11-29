@@ -495,6 +495,67 @@ def test_scipy_minimize_cache_and_rounded_log_bounds():
     assert est.fit_stats_["cross_validate_calls"] < len(est.cv_results_["params"])
 
 
+@pytest.mark.parametrize("initializer", ["random", "smart"])
+def test_log_uniform_integer_initial_population_visits_multiple_scales(initializer):
+    dimension = Integer(1, 999_999, distribution="log-uniform")
+    model = search(
+        "parameters",
+        param_grid={"max_depth": dimension},
+        population_initializer=initializer,
+        population_size=12,
+        generations=0,
+    )
+    X, y = load_iris(return_X_y=True)
+
+    def depths():
+        return [row["max_depth"] for row in model.fit(X, y).cv_results_["params"]]
+
+    candidates = depths()
+    assert len(candidates) == 12
+    assert len({len(str(depth)) for depth in candidates}) >= 4
+    assert depths() == candidates
+
+
+@pytest.mark.parametrize(
+    "backend",
+    ["deap", pytest.param("scipy", marks=requires_scipy_backend), "nevergrad", "cmaes", "pymoo"],
+)
+def test_backends_propose_log_uniform_integers_from_log_coordinates(backend):
+    pytest.importorskip(backend)
+    upper = 999_999
+    warm = [15, 31, 63, 127, 255, 511]
+    X, y = load_iris(return_X_y=True)
+    options = (
+        {"algorithm": "eaDifferentialEvolution", "mutation_probability": 0.0}
+        if backend == "deap"
+        else {}
+    )
+
+    def propose(dimension, starts):
+        model = search(
+            "parameters",
+            param_grid={"ccp_alpha": dimension},
+            optimizer_backend=backend,
+            warm_start_configs=[{"ccp_alpha": value} for value in starts],
+            generations=1,
+            use_cache=False,
+            scoring=lambda *_: 0.0,
+            **options,
+        ).fit(X, y)
+        return [row["ccp_alpha"] for row in model.cv_results_["params"]]
+
+    candidates = propose(Integer(1, upper, distribution="log-uniform"), warm)
+    # The geometric mean places each seed at the center of its bin in log space.
+    reference = propose(
+        Continuous(1, upper + 1, distribution="log-uniform"),
+        [np.sqrt(value * (value + 1)) for value in warm],
+    )
+    assert candidates[: len(warm)] == warm
+    assert len(candidates) == len(reference) == 2 * len(warm)
+    assert candidates[len(warm) :] == [min(int(value), upper) for value in reference[len(warm) :]]
+    assert all(type(value) is int for value in candidates)
+
+
 @pytest.mark.parametrize("kind", ["features", "parameters"])
 @requires_scipy_backend
 def test_scipy_refit_modes(kind):
@@ -675,6 +736,29 @@ def _tied_score(estimator, X, y):
 
 def _huge_tied_score(estimator, X, y):
     return 1e308
+
+
+@requires_scipy_backend
+@pytest.mark.parametrize("refit", [False, True])
+def test_scipy_resumes_with_a_saved_legacy_feature_selector(tmp_path, refit):
+    import pickle
+    from sklearn.pipeline import make_pipeline
+
+    X, y = load_iris(return_X_y=True)
+    selected = search("features", generations=0, refit=refit).fit(X, y)
+    # Match the state an older selector contributed to the saved configuration fingerprint.
+    del selected._selection_input_
+    outer = search(
+        "parameters",
+        optimizer_backend="scipy",
+        generations=0,
+        param_grid={"verbose": Categorical([False])},
+    ).set_params(estimator=make_pipeline(selected, DecisionTreeClassifier(random_state=33)))
+    checkpoint = ModelCheckpoint(tmp_path / "outer.pkl")
+    outer.fit(X, y, callbacks=checkpoint)
+    restored = pickle.loads(pickle.dumps(outer)).fit(X, y, callbacks=checkpoint)
+    assert restored.fit_counts_["search_cv_calls"] == 0
+    np.testing.assert_array_equal(restored.predict(X), outer.predict(X))
 
 
 @requires_scipy_backend
@@ -930,14 +1014,19 @@ def test_plugin_switch_clone_and_legacy_result_views(kind, tmp_path):
     model = clone(search(kind, optimizer_backend=_initial_population_only, keep_top_k=3))
     model.fit(X, y)
     first = model.cv_results_["mean_test_score"]
-    assert model.history["gen"] == [0]
+    assert model.history_ is model.history
+    assert model.history_["gen"] == [0]
+    assert model.refit_metric_ == model.refit_metric == "score"
+    assert model.metrics_list_ == [model.refit_metric_]
     assert len(first) == 6
-    assert "logbook" not in vars(model)
+    assert "logbook_" not in vars(model)
     model.set_params(keep_top_k=1)
     if kind == "features":
-        assert model.hof.maxsize == 3
+        assert model.hof_ is model.hof
+        assert model.hof_.maxsize == 3
         model.hof.clear()
-    book = model.logbook
+    book = model.logbook_
+    assert book is model.logbook
     model.evaluate(list(model._hof[0]))
     assert book.chapters["parameters"] is model._candidate_rows
     assert len(book) == len(model._candidate_rows) == 7
@@ -947,7 +1036,7 @@ def test_plugin_switch_clone_and_legacy_result_views(kind, tmp_path):
     model.save(path)
     restored = search(kind)
     restored.load(path)
-    assert restored.logbook.header == ["marker"]
+    assert restored.logbook_.header == ["marker"]
     assert restored.logbook[-1] == {"marker": 9}
     if kind == "features":
         assert len(restored.hof) == 0
@@ -1243,7 +1332,7 @@ def test_callbacks_share_generation_events(kind, engine, tmp_path):
     )
     assert events == ["start", 0, 1, "end"]
     assert len(load(path)) == model.fit_stats_["evaluated_candidates"] == 12
-    assert "logbook" not in vars(model)
+    assert "logbook_" not in vars(model)
 
 
 @pytest.mark.parametrize("kind", ["parameters", "features"])

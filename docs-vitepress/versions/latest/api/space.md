@@ -25,21 +25,38 @@ Integer(lower, upper, distribution="uniform")
 |-----------|------|---------|-------------|
 | `lower` | int | — | Minimum value (inclusive) |
 | `upper` | int | — | Maximum value (inclusive) |
-| `distribution` | str | `"uniform"` | Sampling distribution: `"uniform"` |
+| `distribution` | str | `"uniform"` | Sampling distribution. Use `"log-uniform"` to sample across orders of magnitude. |
 
 Candidate repair and local refinement preserve integer values exactly,
 including adjacent values above `2**53`. Pass large integer warm-start
 values as Python or NumPy integers to preserve their identity.
 Equal bounds hold an integer parameter fixed. Sampling that dimension returns
 the exact Python integer, including values outside the signed 64-bit range.
+Log-uniform bounds must be positive. For variable bounds, log-uniform sampling
+draws a value on `[lower, upper + 1)` and rounds down. Each integer `k` has
+probability `log((k + 1) / k) / log((upper + 1) / lower)`. The initializer and
+built-in optimizer backends use the same bins. DEAP local refinement measures
+its radius in log coordinates and skips the current bin. If the radius covers
+only that bin, refinement tries an adjacent in-bounds integer.
+
+The precision check for very wide ranges requires
+`(upper + 1) * log((upper + 1) / lower) <= 2**48` for variable bounds.
+Narrow ranges can use large integer endpoints because the calculation uses
+offsets from `lower`. If the logarithmic span is below float precision, the
+bins have equal width at that precision.
+
 To evaluate a few scales early while keeping a full integer range, see the
 [integer warm-start example](../guide/choosing-search-spaces#start-an-integer-search-at-several-scales).
 
 **Example:**
 
 ```python
-"n_estimators": Integer(50, 500),
-"max_depth": Integer(1, 20),
+from sklearn_genetic.space import Integer
+
+param_grid = {
+    "n_estimators": Integer(16, 1024, distribution="log-uniform"),
+    "max_depth": Integer(1, 20),
+}
 ```
 
 ## Continuous
@@ -101,6 +118,14 @@ Categorical(choices, priors=None, distribution="choice", random_state=None)
 | `random_state` | int or None | `None` | Seed for direct sampling of this dimension. |
 
 For example, `Categorical(["gini", "entropy"], priors=[0.75, 0.25])` assigns three quarters of the sampling probability to Gini. Smart initialization stratifies the weighted draws across the available population slots. With four slots this allocation gives three Gini draws and one entropy draw before duplicate removal. With fewer slots, the search seed controls which categories receive the fractional slots. Warm starts and estimator defaults are added separately.
+
+A zero weight excludes a choice when the initializer samples this dimension. For example,
+`Categorical(["gini", "entropy", "log_loss"], priors=[1, 0, 0])` samples
+only `"gini"`. A warm start such as `{"criterion": "entropy"}` still puts
+`"entropy"` in the initial population. An eligible estimator default can
+also supply a zero-weight choice. Once the smart initializer has seen every
+combination it can draw, it fills the remaining slots with ordinary draws.
+The search still counts all declared choices when reporting full-space coverage.
 
 When all positive weights are equal, the stratified draws use the same seeded sample as `priors=None` over the eligible choices. If fewer slots remain than eligible choices, any subset of the requested size can be drawn.
 
@@ -182,10 +207,16 @@ Conversion rules:
 | Input value | Output dimension |
 |-------------|------------------|
 | `list`, `tuple`, `set`, `range`, numpy array | `Categorical([...])` |
-| `scipy.stats.randint(low, high)` | `Integer(low, high - 1)` |
+| `scipy.stats.randint(low, high, loc=0)` | `Integer(low + loc, high - 1 + loc)` for an integer offset |
 | `scipy.stats.uniform(loc, scale)` | `Continuous(loc, loc + scale)` |
-| `scipy.stats.loguniform(a, b)` / `reciprocal(a, b)` | `Continuous(a, b, distribution="log-uniform")` |
+| `scipy.stats.loguniform(a, b, scale=s)` / `reciprocal(a, b, scale=s)` | `Continuous(a * s, b * s, distribution="log-uniform")` for zero `loc` (default scale is 1) |
 | Existing `Integer`, `Continuous`, `Categorical` | returned unchanged |
+
+A fractional offset in `randint` produces noninteger support. A nonzero offset
+in `loguniform` changes the probability law even if both endpoints stay positive.
+The converter raises a `ValueError` for either case. To supply selected values
+from such a distribution, pass them as a list. Use an ordered list or tuple for
+reproducible categorical sampling across processes. A set has no fixed order.
 
 Unsupported scipy distributions raise an actionable `ValueError` that names the
 distribution and suggests defining the corresponding `Integer`, `Continuous`, or

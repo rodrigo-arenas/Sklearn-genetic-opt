@@ -16,9 +16,10 @@ from sklearn.base import (
 from sklearn.datasets import load_iris, load_diabetes
 from sklearn.exceptions import DataConversionWarning, FitFailedWarning, NotFittedError
 from sklearn.linear_model import SGDClassifier
-from sklearn.ensemble import IsolationForest
+from sklearn.ensemble import IsolationForest, VotingClassifier
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.model_selection import (
+    GridSearchCV,
     GroupKFold,
     StratifiedKFold,
     cross_val_score,
@@ -27,8 +28,8 @@ from sklearn.model_selection import (
 )
 from sklearn.multioutput import MultiOutputRegressor
 from sklearn.neighbors import KNeighborsClassifier, LocalOutlierFactor
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.svm import SVC
 from sklearn.utils.validation import check_is_fitted
 from sklearn.cluster import KMeans
@@ -41,12 +42,14 @@ import numpy as np
 from .. import (
     EvolutionConfig,
     GAFeatureSelectionCV,
+    GASearchCV,
     OptimizationConfig,
     PopulationConfig,
     RuntimeConfig,
 )
 from .. import genetic_search
 from ..callbacks import (
+    CVBudgetStopping,
     ThresholdStopping,
     DeltaThreshold,
     ConsecutiveStopping,
@@ -54,6 +57,7 @@ from ..callbacks import (
     ProgressBar,
 )
 from ..schedules import ExponentialAdapter, InverseAdapter
+from ..space import Integer
 
 data = load_iris()
 label_names = data["target_names"]
@@ -263,7 +267,10 @@ def test_selector_pipeline_preserves_columns_and_reports_sparse_support(layout, 
 
 @pytest.mark.parametrize("as_dataframe", [False, True])
 @pytest.mark.parametrize("encoder_name", ["onehot", "ordinal"])
-def test_feature_selection_preserves_categories_for_pipeline_encoder(as_dataframe, encoder_name):
+@pytest.mark.parametrize("identity", [False, True])
+def test_feature_selection_preserves_categories_for_pipeline_encoder(
+    as_dataframe, encoder_name, identity
+):
     iris = load_iris(as_frame=True)
     X = np.where(iris.data.to_numpy() < [5.8, 3.0, 3.8, 1.2], "low", "high")
     X_train, X_test, y_train, y_test = train_test_split(
@@ -278,7 +285,8 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(as_datafram
         if encoder_name == "onehot"
         else OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
     )
-    pipeline = make_pipeline("passthrough", encoder, DecisionTreeClassifier(random_state=0))
+    prefix = make_pipeline("passthrough", FunctionTransformer()) if identity else "passthrough"
+    pipeline = make_pipeline(prefix, encoder, DecisionTreeClassifier(random_state=0))
     selector = GAFeatureSelectionCV(
         pipeline,
         scoring="accuracy",
@@ -312,8 +320,25 @@ def test_feature_selection_preserves_categories_for_pipeline_encoder(as_datafram
         assert genetic_search.get_tags(selector).input_tags.categorical
 
 
-@pytest.mark.parametrize("kind", ["kernel", "distances", "pipeline", "outlier"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "kernel",
+        "distances",
+        "pipeline",
+        "identity",
+        "outlier",
+        "target_regressor",
+        "bagging",
+        "voting",
+        "stacking",
+    ],
+)
 def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, monkeypatch):
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.ensemble import BaggingClassifier, StackingClassifier, VotingClassifier
+    from sklearn.kernel_ridge import KernelRidge
+
     X, y = load_iris(return_X_y=True)
     if kind in ("distances", "outlier"):
         pairwise = euclidean_distances(X)
@@ -324,8 +349,16 @@ def test_feature_selection_rejects_precomputed_pairwise_input_before_cv(kind, mo
     else:
         pairwise = rbf_kernel(X, gamma=0.2)
         estimator = SVC(kernel="precomputed")
-        if kind == "pipeline":
-            estimator = make_pipeline("passthrough", estimator)
+        if kind in ("pipeline", "identity"):
+            prefix = FunctionTransformer() if kind == "identity" else "passthrough"
+            estimator = make_pipeline(prefix, estimator)
+        elif kind == "target_regressor":
+            estimator = TransformedTargetRegressor(regressor=KernelRidge(kernel="precomputed"))
+        elif kind == "bagging":
+            estimator = BaggingClassifier(estimator, n_estimators=2, random_state=11)
+        elif kind in ("voting", "stacking"):
+            ensemble = VotingClassifier if kind == "voting" else StackingClassifier
+            estimator = ensemble([("raw", DummyClassifier()), ("kernel", estimator)])
 
     cv_calls = []
     original = genetic_search.cross_validate
@@ -501,6 +534,52 @@ def test_outlier_selection_accepts_array_like_without_target(as_dataframe, encod
         )
 
 
+@pytest.mark.parametrize("refit", [False, True])
+def test_stacking_classifier_receives_multilabel_indicators(refit):
+    from sklearn.ensemble import StackingClassifier
+    from sklearn.multiclass import OneVsRestClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    X, _ = load_iris(return_X_y=True)
+    y = np.column_stack((X[:, 0] > 5.8, X[:, 2] > 3.8)).astype(int)
+    train, test = train_test_split(np.arange(len(X)), random_state=11)
+    tree = DecisionTreeClassifier(max_depth=3, random_state=11)
+    stack = StackingClassifier(
+        [("one_vs_rest", OneVsRestClassifier(LogisticRegression())), ("tree", tree)],
+        final_estimator=tree,
+        cv=2,
+    )
+    estimator = make_pipeline(StandardScaler(), stack)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+        refit=refit,
+    ).fit(X[train], y[train])
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(
+            estimator, X[train][:, mask], y[train], cv=2, error_score="raise"
+        )
+        observed = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_allclose(observed, expected)
+    mask = selector.get_support()
+    np.testing.assert_array_equal(selector.transform(X[test]), X[test][:, mask])
+    if refit:
+        native = clone(estimator).fit(X[train][:, mask], y[train])
+        np.testing.assert_array_equal(selector.predict(X[test]), native.predict(X[test][:, mask]))
+        np.testing.assert_allclose(
+            selector.predict_proba(X[test]), native.predict_proba(X[test][:, mask])
+        )
+    else:
+        assert not hasattr(selector, "predict")
+
+
 @pytest.mark.parametrize("kind", ["regression", "multilabel", "wrapped_regression"])
 def test_feature_selection_preserves_multioutput_targets(kind):
     X, iris_class = load_iris(return_X_y=True)
@@ -547,6 +626,595 @@ def test_feature_selection_preserves_multioutput_targets(kind):
         assert tags.target_tags.single_output is (kind != "wrapped_regression")
         if kind == "multilabel":
             assert tags.classifier_tags.multi_label
+
+
+def _halving_search(kind, estimator, candidates, **options):
+    from sklearn.experimental import enable_halving_search_cv  # noqa: F401
+    from sklearn.model_selection import HalvingGridSearchCV, HalvingRandomSearchCV
+
+    options.update(factor=2, min_resources=24, random_state=11, n_jobs=1)
+    if kind == "halving_grid":
+        return HalvingGridSearchCV(estimator, candidates, **options)
+    return HalvingRandomSearchCV(estimator, candidates, n_candidates=2, **options)
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "target",
+        "multi_reg",
+        "multi_clf",
+        "one_vs_rest",
+        "output_code",
+        "calibrated",
+        "fixed",
+        "tuned",
+        "grid",
+        "randomized",
+        "halving_grid",
+        "halving_randomized",
+        "genetic",
+    ],
+)
+@pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
+def test_meta_estimators_receive_raw_features(wrapper, raw):
+    from sklearn.calibration import CalibratedClassifierCV
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import (
+        FixedThresholdClassifier,
+        RandomizedSearchCV,
+        TunedThresholdClassifierCV,
+    )
+    from sklearn.multiclass import OneVsRestClassifier, OutputCodeClassifier
+    from sklearn.multioutput import MultiOutputClassifier
+
+    values, labels = load_iris(return_X_y=True)
+    if raw == "categories":
+        X = np.where(values < [5.8, 3.0, 3.8, 1.2], "low", "high")
+        prep = OneHotEncoder(handle_unknown="ignore")
+    else:
+        values[::9, 1::2] = np.nan
+        X = sparse.csr_matrix(values)
+        prep = SimpleImputer()
+    regressor = TransformedTargetRegressor(
+        regressor=make_pipeline(prep, DecisionTreeRegressor(max_depth=3, random_state=11)),
+        func=np.log1p,
+        inverse_func=np.expm1,
+    )
+    classifier = make_pipeline(prep, LogisticRegression())
+    y = labels
+    if wrapper == "target":
+        estimator = regressor
+    elif wrapper == "multi_reg":
+        y = np.column_stack((labels, labels**2))
+        estimator = MultiOutputRegressor(regressor)
+    elif wrapper == "multi_clf":
+        y = np.column_stack((labels, labels == 1))
+        estimator = MultiOutputClassifier(classifier)
+    elif wrapper == "one_vs_rest":
+        estimator = OneVsRestClassifier(classifier)
+    elif wrapper == "output_code":
+        estimator = OutputCodeClassifier(classifier, random_state=11)
+    elif wrapper in ("grid", "randomized", "halving_grid", "halving_randomized"):
+        # The search supplies its first transformer through the candidate parameters.
+        template = Pipeline([("prep", "passthrough"), ("model", LogisticRegression())])
+        candidates = {"prep": [make_pipeline(prep)], "model__C": [0.5, 1.0]}
+        if wrapper == "grid":
+            estimator = GridSearchCV(template, candidates, cv=2, error_score="raise")
+        elif wrapper == "randomized":
+            estimator = RandomizedSearchCV(
+                template, candidates, n_iter=2, cv=2, random_state=11, error_score="raise"
+            )
+        else:
+            estimator = _halving_search(wrapper, template, candidates, cv=2, error_score="raise")
+    elif wrapper == "genetic":
+        estimator = GASearchCV(
+            classifier,
+            param_grid={"logisticregression__C": Integer(1, 2)},
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            verbose=False,
+            error_score="raise",
+        )
+    elif wrapper == "calibrated":
+        estimator = CalibratedClassifierCV(classifier, cv=2)
+    else:
+        y = labels == 1
+        if wrapper == "fixed":
+            estimator = FixedThresholdClassifier(classifier, threshold=0.3)
+        else:
+            estimator = TunedThresholdClassifierCV(classifier, thresholds=7, cv=2)
+    train, test = train_test_split(np.arange(len(y)), stratify=labels, random_state=11)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[train], y[train])
+    for row, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(
+            estimator, X[train][:, mask], y[train], cv=2, error_score="raise"
+        )
+        actual = [selector.cv_results_[f"split{i}_test_score"][row] for i in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    native = clone(estimator).fit(X[train][:, mask], y[train])
+    np.testing.assert_allclose(selector.predict(X[test]), native.predict(X[test][:, mask]))
+    if wrapper in ("calibrated", "fixed", "tuned"):
+        np.testing.assert_allclose(
+            selector.predict_proba(X[test]), native.predict_proba(X[test][:, mask])
+        )
+
+
+def _fit_small_feature_selector(estimator, X, y, *, max_features=2):
+    return GAFeatureSelectionCV(
+        estimator,
+        population_size=4,
+        generations=0,
+        max_features=max_features,
+        cv=2,
+        random_state=11,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    ).fit(X, y)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "skip_first",
+        "impute_nan",
+        "replace_parent",
+        "replace_steps",
+        "nested_identity",
+        "unsorted_numeric_categories",
+        "configured_identity",
+        "reset_bagging",
+    ],
+)
+def test_inner_grid_changes_preprocessor_input_requirements(replacement):
+    from sklearn.ensemble import BaggingClassifier
+    from sklearn.impute import SimpleImputer
+
+    X, y = load_iris(return_X_y=True)
+    tree = DecisionTreeClassifier(random_state=11)
+    if replacement == "skip_first":
+        X = np.where(X < 3, "low", "high")
+        template = make_pipeline(StandardScaler(), OneHotEncoder(handle_unknown="ignore"), tree)
+        params = {"standardscaler": [None]}
+    elif replacement == "unsorted_numeric_categories":
+        X = np.where(X < 3, 2, 1).astype(object)
+        template = Pipeline([("prep", "passthrough"), ("tree", tree)])
+        params = {"prep": [make_pipeline(OneHotEncoder(categories=[[2, 1]]))]}
+    elif replacement == "reset_bagging":
+        from sklearn.linear_model import LogisticRegression
+
+        X[::5, :] = np.nan
+        template = BaggingClassifier(LogisticRegression(), n_estimators=2, random_state=11)
+        params = {"estimator": [None]}
+    elif replacement == "impute_nan":
+        X[::5, :] = np.nan
+        template = make_pipeline(SimpleImputer(missing_values=0), tree)
+        params = {"simpleimputer__missing_values": [np.nan]}
+    else:
+        X = np.where(X < 3, "low", "high")
+        prep = make_pipeline(OneHotEncoder(handle_unknown="ignore"))
+        if replacement == "replace_parent":
+            template = BaggingClassifier(n_estimators=2, random_state=11)
+            params = {
+                "estimator": [Pipeline([("prep", "passthrough"), ("tree", tree)])],
+                "estimator__prep": [prep],
+            }
+        elif replacement == "replace_steps":
+            template = make_pipeline(StandardScaler(), tree)
+            params = {"steps": [[("prep", prep), ("tree", tree)]]}
+        elif replacement == "configured_identity":
+            template = Pipeline(
+                [("identity", FunctionTransformer()), ("prep", prep), ("tree", tree)]
+            )
+            params = {"identity__func": [None], "identity__validate": [False]}
+        else:
+            inner = Pipeline([("optional", StandardScaler())])
+            template = Pipeline([("inner", inner), ("prep", prep), ("tree", tree)])
+            params = {"inner__optional": [None], "tree__max_depth": [2, 3]}
+    search = GridSearchCV(template, params, cv=2, error_score="raise")
+    selector = _fit_small_feature_selector(search, X[:-8], y[:-8], max_features=1)
+    mask = selector.get_support()
+    expected = clone(selector.estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_array_equal(selector.predict(X[-8:]), expected.predict(X[-8:, mask]))
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "template",
+        "grid",
+        "randomized",
+        "halving_grid",
+        "halving_randomized",
+        "genetic",
+        "nested",
+        "nested_template",
+    ],
+)
+def test_nested_search_aligns_the_configured_column_transformer(kind):
+    from sklearn.compose import make_column_transformer
+    from sklearn.model_selection import RandomizedSearchCV
+    from ..space import Categorical
+
+    frame, target = load_iris(return_X_y=True, as_frame=True)
+    train, test, y_train, _ = train_test_split(frame, target, test_size=0.2, random_state=11)
+    mask = np.array([True, False, True, False])
+
+    def native_score(estimator, X, y, *, expected_type):
+        assert type(estimator) is expected_type
+        return estimator.score(X, y)
+
+    def labeled_search_score(estimator, X, y):
+        if genetic_search.validate_data is None:
+            assert estimator._get_tags()["requires_y"]
+        else:
+            assert genetic_search.get_tags(estimator).target_tags.required
+        return estimator.score(X, y)
+
+    def inner(columns):
+        prep = make_column_transformer((StandardScaler(), list(columns)))
+        pipeline = Pipeline(
+            [("prep", "passthrough"), ("tree", DecisionTreeClassifier(random_state=11))]
+        )
+        options = {"cv": 2, "error_score": "raise", "scoring": "accuracy"}
+        candidates = {"prep": [prep], "tree__max_depth": [1, 3]}
+        if kind in {"template", "nested_template"}:
+            pipeline.set_params(prep=prep)
+            search = GridSearchCV(
+                pipeline,
+                {"tree__max_depth": [1, 3]},
+                **dict(options, scoring=partial(native_score, expected_type=Pipeline)),
+            )
+            if kind == "nested_template":
+                return GridSearchCV(
+                    search,
+                    {"estimator__tree__min_samples_leaf": [1]},
+                    **dict(options, scoring=partial(native_score, expected_type=GridSearchCV)),
+                )
+            return search
+        if kind == "randomized":
+            return RandomizedSearchCV(pipeline, candidates, n_iter=2, random_state=11, **options)
+        if kind.startswith("halving_"):
+            return _halving_search(kind, pipeline, candidates, **options)
+        if kind == "genetic":
+            return GASearchCV(
+                pipeline,
+                param_grid={name: Categorical(values) for name, values in candidates.items()},
+                population_size=4,
+                generations=0,
+                n_jobs=1,
+                random_state=11,
+                verbose=False,
+                **options,
+            )
+        if kind == "nested":
+            search = GridSearchCV(DecisionTreeClassifier(), candidates, **options)
+            return GridSearchCV(search, {"estimator": [pipeline]}, **options)
+        return GridSearchCV(pipeline, candidates, **options)
+
+    selector = GAFeatureSelectionCV(
+        inner(train.columns),
+        scoring=labeled_search_score if kind == "genetic" else None,
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        cv=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    ).fit(train, y_train, callbacks=CVBudgetStopping(1))
+    selected = train.loc[:, mask]
+    reference = inner(selected.columns)
+    expected = cross_val_score(reference, selected, y_train, cv=2)
+    actual = [selector.cv_results_[f"split{fold}_test_score"][0] for fold in range(2)]
+    np.testing.assert_allclose(actual, expected)
+    reference.fit(selected, y_train)
+    np.testing.assert_array_equal(selector.predict(test), reference.predict(test.loc[:, mask]))
+    winner = selector.best_estimator_
+    if kind in {"nested", "nested_template"}:
+        assert type(winner.best_estimator_) is GridSearchCV
+        winner = winner.best_estimator_
+    assert type(winner.estimator) is Pipeline
+    assert type(winner.best_estimator_) is Pipeline
+    if kind not in {"template", "nested_template"}:
+        assert winner.best_params_["prep"].transformers[0][2] == list(train.columns)
+    assert winner.best_estimator_.named_steps["prep"].transformers[0][2] == list(selected.columns)
+
+
+@pytest.mark.parametrize("layout", ["direct", "inner_search", "replace_prep", "replace_regressor"])
+def test_named_columns_follow_only_the_regressor_of_a_transformed_target(layout):
+    from sklearn.compose import TransformedTargetRegressor, make_column_transformer
+    from sklearn.decomposition import PCA
+    from sklearn.linear_model import Ridge
+
+    frame, y = load_diabetes(return_X_y=True, as_frame=True)
+    frame = frame.iloc[:64, :3]
+    targets = np.column_stack([y.iloc[:64], np.sqrt(y.iloc[:64])])
+    train, test, target, _ = train_test_split(frame, targets, random_state=11)
+    mask = np.array([True, False, True])
+
+    def model(columns):
+        prep = make_column_transformer((StandardScaler(), list(columns)))
+        pipe = Pipeline([("prep", prep), ("model", Ridge())])
+        options = {"cv": 2, "error_score": "raise", "scoring": "neg_mean_absolute_error"}
+        if layout == "inner_search":
+            regressor = GridSearchCV(pipe, {"prep": [prep]}, **options)
+        else:
+            regressor = pipe
+        wrapped = TransformedTargetRegressor(regressor=regressor, transformer=PCA(n_components=1))
+        if layout == "replace_prep":
+            wrapped.set_params(regressor__prep="passthrough")
+            return GridSearchCV(wrapped, {"regressor__prep": [prep]}, **options)
+        if layout == "replace_regressor":
+            wrapped.set_params(regressor=Ridge())
+            return GridSearchCV(wrapped, {"regressor": [pipe]}, **options)
+        return wrapped
+
+    selector = GAFeatureSelectionCV(
+        model(train.columns),
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=11,
+        cv=2,
+        scoring="neg_mean_absolute_error",
+        error_score="raise",
+        verbose=False,
+    ).fit(train, target, callbacks=CVBudgetStopping(1))
+    selected = train.loc[:, mask]
+    reference = model(selected.columns)
+    expected = cross_val_score(reference, selected, target, scoring="neg_mean_absolute_error", cv=2)
+    actual = [selector.cv_results_[f"split{fold}_test_score"][0] for fold in range(2)]
+    np.testing.assert_allclose(actual, expected)
+    reference.fit(selected, target)
+    np.testing.assert_allclose(selector.predict(test), reference.predict(test.loc[:, mask]))
+    winner = selector.best_estimator_
+    if layout.startswith("replace_"):
+        assert type(winner.estimator) is TransformedTargetRegressor
+        winner = winner.best_estimator_
+    assert type(winner) is TransformedTargetRegressor
+    assert winner.transformer_.n_features_in_ == target.shape[1]
+    fitted_regressor = winner.regressor_
+    if layout == "inner_search":
+        assert type(fitted_regressor.estimator) is Pipeline
+        fitted_regressor = fitted_regressor.best_estimator_
+    assert type(fitted_regressor) is Pipeline
+    assert fitted_regressor[0].transformers[0][2] == list(selected.columns)
+
+
+def test_numeric_feature_selector_predicts_from_numeric_text():
+    X, y = load_iris(return_X_y=True)
+    selector = _fit_small_feature_selector(DecisionTreeRegressor(random_state=11), X[:-8], y[:-8])
+    native = selector.best_estimator_
+    for held_out in (X[-8:].astype(str), X[-8:].astype(str).tolist()):
+        np.testing.assert_array_equal(
+            selector.predict(held_out),
+            native.predict(np.asarray(held_out)[:, selector.get_support()]),
+        )
+
+
+def test_inspecting_nested_search_preserves_frozen_estimator():
+    FrozenEstimator = pytest.importorskip("sklearn.frozen").FrozenEstimator
+
+    X, y = load_iris(return_X_y=True)
+    original = DecisionTreeClassifier(max_depth=1, random_state=11).fit(X, y)
+    alternative = DecisionTreeClassifier(max_depth=3, random_state=11).fit(X, y)
+    template = FrozenEstimator(original)
+    search = GridSearchCV(
+        make_pipeline(template),
+        {"frozenestimator__estimator": [FrozenEstimator(alternative)]},
+        cv=2,
+    )
+    selector = GAFeatureSelectionCV(search)
+    assert is_classifier(clone(selector))
+    assert template.estimator is original
+
+
+@pytest.mark.parametrize("train_objects", [False, True])
+def test_numeric_search_preserves_integer_feature_ids(train_objects):
+    from sklearn.linear_model import Ridge
+
+    y = np.tile([0, 1], 32)
+    X = np.column_stack([y + 2**53, y + 2**53])
+    model = make_pipeline(FunctionTransformer(lambda values: values % 2), Ridge())
+    train = X[:-8].astype(object) if train_objects else X[:-8]
+    search = GridSearchCV(model, {"ridge__alpha": [1, 2]}, cv=2, error_score="raise")
+    selector = _fit_small_feature_selector(search, train, y[:-8])
+    mask = selector.get_support()
+    expected = clone(selector.estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(
+        selector.predict(X[-8:].astype(object)), expected.predict(X[-8:, mask])
+    )
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "fixed",
+        "numeric_steps",
+        "stack_final",
+        "bagging",
+        "voting",
+        "stack_passthrough",
+        "mixed",
+        "small_int",
+        "boolean",
+    ],
+)
+def test_numeric_search_preserves_object_array_conversion(layout):
+    from sklearn.ensemble import BaggingRegressor, StackingRegressor, VotingRegressor
+    from sklearn.linear_model import Ridge
+
+    X, y = load_iris(return_X_y=True)
+    train = X.astype(object)
+    if layout == "mixed":
+        train[:, 1] = np.arange(len(y)) + 2**53
+        X = train.astype(float)
+    func = np.log1p
+    if layout in ("small_int", "boolean"):
+        values = X.astype(int) + 2 if layout == "small_int" else X > 3
+        X, train = values.astype(float), values.astype(object)
+        func = np.reciprocal if layout == "small_int" else np.negative
+        y = func(X[:, 0])
+    numeric = make_pipeline(FunctionTransformer(func), Ridge())
+    stack = StackingRegressor([("base", numeric)], cv=2)
+    model, grid = {
+        "numeric_steps": (
+            Pipeline([("prep", "passthrough"), ("model", Ridge())]),
+            {"prep": [FunctionTransformer(np.log1p), FunctionTransformer(np.sqrt)]},
+        ),
+        "stack_final": (stack, {"final_estimator": [Ridge(alpha=1), Ridge(alpha=2)]}),
+        "stack_passthrough": (stack, {"passthrough": [False, True]}),
+        "bagging": (
+            BaggingRegressor(numeric, n_estimators=2, random_state=11),
+            {"estimator__ridge__alpha": [1, 2]},
+        ),
+        "voting": (VotingRegressor([("base", numeric)]), {"base__ridge__alpha": [1, 2]}),
+    }.get(layout, (numeric, {"ridge__alpha": [1, 2]}))
+    search = GridSearchCV(model, grid, cv=2, error_score="raise")
+    selector = _fit_small_feature_selector(search, train[:-8], y[:-8])
+    mask = selector.get_support()
+    expected = clone(selector.estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(selector.predict(train[-8:]), expected.predict(X[-8:, mask]))
+    if layout == "small_int":
+        batch = train[-8:].copy()
+        batch[0] = 2**53 + 1
+        np.testing.assert_allclose(selector.predict(batch)[1:], expected.predict(X[-7:, mask]))
+
+
+@pytest.mark.parametrize("wrapper", ["randomized", "halving_randomized"])
+def test_random_preprocessing_distribution_accepts_numeric_object_rows(wrapper):
+    from sklearn.linear_model import Ridge
+    from sklearn.model_selection import RandomizedSearchCV
+
+    class NumericStep:
+        def rvs(self, random_state=None):
+            return make_pipeline(FunctionTransformer(np.log1p))
+
+    X, y = load_iris(return_X_y=True)
+    template = Pipeline([("prep", "passthrough"), ("model", Ridge())])
+    grid = {"prep": NumericStep()}
+    if wrapper == "halving_randomized":
+        model = _halving_search(wrapper, template, grid, cv=2, error_score="raise")
+    else:
+        model = RandomizedSearchCV(
+            template, grid, n_iter=1, random_state=0, cv=2, error_score="raise"
+        )
+    selector = _fit_small_feature_selector(model, X[:-8].astype(object), y[:-8])
+    mask = selector.get_support()
+    expected = clone(model).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(
+        selector.predict(X[-8:].astype(object)), expected.predict(X[-8:, mask])
+    )
+
+
+@pytest.mark.parametrize(
+    "columns, wrapper",
+    [
+        (1, None),
+        (2, None),
+        (2, "bagging"),
+        (1, "grid"),
+        (2, "grid"),
+        (2, "randomized"),
+        (1, "halving_grid"),
+        (2, "halving_randomized"),
+        (2, "genetic"),
+    ],
+)
+def test_feature_selection_preserves_transformed_target_dimensions(columns, wrapper):
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.decomposition import PCA
+    from sklearn.ensemble import BaggingRegressor
+    from sklearn.svm import SVR
+
+    X, _ = load_iris(return_X_y=True)
+    y = np.column_stack((X[:, 0], 2 * X[:, 0] + 3))[:, :columns]
+    target_model = TransformedTargetRegressor(
+        regressor=SVR(kernel="linear"), transformer=PCA(n_components=1)
+    )
+    if wrapper == "bagging":
+        target_model = BaggingRegressor(target_model, n_estimators=3, random_state=11)
+    elif wrapper == "grid":
+        target_model = GridSearchCV(
+            target_model, {"regressor__C": [1, 2]}, cv=2, error_score="raise"
+        )
+    elif wrapper == "randomized":
+        from sklearn.model_selection import RandomizedSearchCV
+
+        target_model = RandomizedSearchCV(
+            target_model,
+            {"regressor__C": [1, 2]},
+            n_iter=2,
+            random_state=11,
+            cv=2,
+            error_score="raise",
+        )
+    elif wrapper in ("halving_grid", "halving_randomized"):
+        target_model = _halving_search(
+            wrapper, target_model, {"regressor__C": [1, 2]}, cv=2, error_score="raise"
+        )
+    elif wrapper == "genetic":
+        target_model = GASearchCV(
+            target_model,
+            param_grid={"regressor__C": Integer(1, 2)},
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            cv=2,
+            verbose=False,
+            error_score="raise",
+        )
+    estimator = make_pipeline("passthrough", target_model)
+    train, test = train_test_split(np.arange(len(y)), random_state=11)
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=2,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[train], y[train])
+    if wrapper is not None:
+        for row, mask in enumerate(selector.cv_results_["features"]):
+            expected = cross_val_score(
+                estimator, X[train][:, mask], y[train], cv=2, error_score="raise"
+            )
+            observed = [selector.cv_results_[f"split{i}_test_score"][row] for i in range(2)]
+            np.testing.assert_allclose(observed, expected)
+    mask = selector.get_support()
+    native = clone(estimator).fit(X[train][:, mask], y[train])
+    predictions = selector.predict(X[test])
+    assert predictions.shape == (len(test), columns)
+    np.testing.assert_allclose(predictions, native.predict(X[test][:, mask]))
+    np.testing.assert_allclose(
+        selector.score(X[test], y[test]), native.score(X[test][:, mask], y[test])
+    )
 
 
 def test_feature_selection_preserves_single_column_target_conversion():
@@ -811,6 +1479,7 @@ def test_supervised_selection_preserves_supported_nan(backend, refit):
 @pytest.mark.parametrize("layout", ["dense", "csr", "csc"])
 @pytest.mark.parametrize("refit", [False, True])
 def test_feature_selection_passes_missing_values_to_pipeline_imputer(backend, layout, refit):
+    from sklearn.compose import make_column_transformer
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import Pipeline, make_pipeline
@@ -825,7 +1494,8 @@ def test_feature_selection_passes_missing_values_to_pipeline_imputer(backend, la
     held_out[::7] = np.nan
     prepared = SimpleImputer(strategy="median")
     if not refit:
-        prepared = Pipeline([("skip", "passthrough"), ("imputer", prepared)])
+        columns = make_column_transformer((prepared, slice(0, None)), sparse_threshold=1.0)
+        prepared = Pipeline([("skip", "passthrough"), ("columns", columns)])
     model = make_pipeline(prepared, LogisticRegression(max_iter=300))
     if layout != "dense":
         train = sparse.csr_matrix(train).asformat(layout)
@@ -870,6 +1540,267 @@ def test_feature_selection_passes_missing_values_to_pipeline_imputer(backend, la
         )
 
 
+@pytest.mark.parametrize("refit", [False, True])
+def test_column_transformer_imputes_nullable_columns_inside_selector_folds(refit):
+    from sklearn.compose import make_column_selector, make_column_transformer
+    from sklearn.decomposition import PCA
+    from sklearn.impute import SimpleImputer
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    X.iloc[::5, 0] = np.nan
+    X.iloc[2::7, 1] = np.nan
+    X = X.astype({name: "Float64" for name in X.columns[:2]})
+    train, held_out, y_train, _ = train_test_split(X, y, stratify=y, random_state=17)
+    columns = make_column_transformer(
+        (SimpleImputer(), make_column_selector(pattern="sepal")),
+        (PCA(n_components=1), make_column_selector(pattern="petal")),
+    )
+    estimator = make_pipeline(columns, DecisionTreeClassifier(max_depth=2, random_state=17))
+    selector = GAFeatureSelectionCV(
+        estimator,
+        scoring="accuracy",
+        cv=2,
+        preserve_dataframe=True,
+        refit=refit,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    downstream = make_pipeline(SimpleImputer(), DecisionTreeClassifier(random_state=17))
+    pipeline = make_pipeline(selector, downstream).fit(train, y_train)
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(
+            estimator, train.iloc[:, mask], y_train, cv=2, error_score="raise"
+        )
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_array_equal(actual, expected)
+    mask = selector.get_support()
+    reference = clone(downstream).fit(train.iloc[:, mask], y_train)
+    np.testing.assert_array_equal(
+        pipeline.predict(held_out), reference.predict(held_out.iloc[:, mask])
+    )
+    if refit:
+        fitted = clone(estimator).fit(train.iloc[:, mask], y_train)
+        np.testing.assert_array_equal(
+            selector.predict(held_out), fitted.predict(held_out.iloc[:, mask])
+        )
+
+
+@pytest.mark.parametrize("layout", ["direct", "grid", "union", "identity"])
+def test_align_named_columns_preserves_scalar_text_input_and_skips_empty_branches(layout, tmp_path):
+    from sklearn.compose import ColumnTransformer
+    from sklearn.pipeline import FeatureUnion
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    frame = pd.DataFrame({"amount": np.arange(40), "notes": ["red book", "green tea"] * 20})
+    columns = ColumnTransformer(
+        [
+            ("words", CountVectorizer(), "notes"),
+            ("scale", StandardScaler(), pd.Index(["amount"], dtype=object)),
+        ],
+        sparse_threshold=0,
+    )
+
+    def count_outputs(estimator, X):
+        return estimator.transform(X).shape[1]
+
+    model = columns
+    if layout == "identity":
+        identity = make_pipeline(FunctionTransformer(feature_names_out="one-to-one"))
+        model = Pipeline([("identity", identity), ("columns", columns)], memory=str(tmp_path))
+    elif layout == "grid":
+        model = GridSearchCV(
+            columns,
+            {"scale__with_std": [False, True]},
+            cv=2,
+            scoring=count_outputs,
+            error_score="raise",
+        )
+    elif layout == "union":
+        union = FeatureUnion([("text_and_scale", "drop")])
+        inner = GridSearchCV(
+            union, {"text_and_scale": [columns]}, cv=2, scoring=count_outputs, error_score="raise"
+        )
+        model = FeatureUnion([("search", inner)])
+    search = GAFeatureSelectionCV(
+        model,
+        scoring=count_outputs,
+        preserve_dataframe="align_named_columns",
+        cv=2,
+        max_features=1,
+        population_size=8,
+        generations=0,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    ).fit(frame.iloc[:32])
+    masks = search.cv_results_["features"]
+    assert {tuple(mask) for mask in masks} == {(True, False), (False, True)}
+    for mask, score in zip(masks, search.cv_results_["mean_test_score"]):
+        assert score == (4 if mask[1] else 1)
+    fitted = search.best_estimator_
+    if layout == "identity":
+        fitted = fitted.named_steps["columns"]
+    elif layout == "grid":
+        fitted = fitted.best_estimator_
+    elif layout == "union":
+        inner = fitted.transformer_list[0][1]
+        assert type(inner.estimator) is FeatureUnion
+        assert type(inner.best_estimator_) is FeatureUnion
+        fitted = inner.best_estimator_.transformer_list[0][1]
+    assert type(fitted) is ColumnTransformer
+    assert fitted.transformers[0][2] == "notes"
+    assert len(fitted.transformers[1][2]) == 0
+    np.testing.assert_array_equal(
+        search.best_estimator_.transform(frame.iloc[32:, search.get_support()]),
+        CountVectorizer().fit(frame.notes.iloc[:32]).transform(frame.notes.iloc[32:]).toarray(),
+    )
+    assert list(columns.transformers[1][2]) == ["amount"]
+    assert columns.transformers[0][2] == "notes"
+
+
+@pytest.mark.parametrize("parameter", ["func", "feature_names_out", "validate"])
+def test_inner_search_aligns_names_only_when_candidate_preserves_input_labels(parameter):
+    from contextlib import nullcontext
+    from sklearn.compose import ColumnTransformer
+
+    def rename_frame(X):
+        return X.rename(columns={"left": "right"})
+
+    def rename_output(transformer, input_features):
+        return ["right"]
+
+    def width(estimator, X):
+        return estimator.transform(X).shape[1]
+
+    frame = pd.DataFrame({"left": np.arange(24), "right": np.arange(24) + 100})
+    choices = {
+        "func": [None, rename_frame],
+        "feature_names_out": ["one-to-one", rename_output],
+        "validate": [False, True],
+    }[parameter]
+    step = FunctionTransformer(feature_names_out="one-to-one").set_output(transform="pandas")
+    if parameter == "func":
+        step = FunctionTransformer(func=rename_frame)
+    if parameter == "feature_names_out":
+        # The grid replaces this placeholder before every fit.
+        step.set_params(feature_names_out=np.array(["x", "y"]))
+    if parameter == "validate":
+        step.set_params(validate=np.array([False, True]))
+    pipeline = Pipeline(
+        [
+            ("input", step),
+            ("cols", ColumnTransformer([("right", "passthrough", ["right"])])),
+        ]
+    )
+    inner = GridSearchCV(
+        pipeline,
+        {"cols__verbose": [False], f"input__{parameter}": choices},
+        cv=2,
+        scoring=width,
+        error_score=np.nan if parameter == "validate" else "raise",
+    )
+    selector = GAFeatureSelectionCV(
+        inner,
+        cv=2,
+        scoring=width,
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[[True, False]]),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        error_score="raise",
+        verbose=False,
+    )
+    # The validating candidate uses its own output schema and lacks "right".
+    with pytest.warns(FitFailedWarning) if parameter == "validate" else nullcontext():
+        selector.fit(frame.iloc[:20], callbacks=CVBudgetStopping(1))
+    fitted = selector.best_estimator_
+    expected_scores = [0, np.nan] if parameter == "validate" else [0, 1]
+    np.testing.assert_array_equal(fitted.cv_results_["mean_test_score"], expected_scores)
+    selected = frame.iloc[20:, :1]
+    expected = selected.iloc[:, :0] if parameter == "validate" else selected
+    np.testing.assert_array_equal(fitted.transform(selected), expected)
+    assert pipeline.named_steps["cols"].transformers[0][2] == ["right"]
+
+
+@pytest.mark.parametrize(
+    "mode, names",
+    [
+        (True, ["amount", "length"]),
+        ("align_named_columns", ["amount", "typo"]),
+        ("align_named_columns", np.str_("amount")),
+        ("align_named_columns", [np.str_("amount")]),
+    ],
+)
+def test_fixed_column_errors_reach_the_search(mode, names):
+    from sklearn.compose import ColumnTransformer
+
+    X = pd.DataFrame({"amount": np.arange(24), "length": np.arange(24) + 2})
+    estimator = make_pipeline(
+        ColumnTransformer([("scale", StandardScaler(), names)], remainder="passthrough"),
+        DecisionTreeRegressor(random_state=17),
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        max_features=1,
+        preserve_dataframe=mode,
+        population_config=PopulationConfig(warm_start_masks=[[False, True]]),
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        random_state=17,
+        error_score="raise",
+    )
+    with pytest.raises(ValueError, match="column"):
+        selector.fit(X, X["amount"], callbacks=CVBudgetStopping(1))
+
+
+@pytest.mark.parametrize(
+    "start, stop, retained",
+    [
+        ("start", "end", ["middle"]),
+        ("start", "middle", ["middle"]),
+        (None, "end", ["before", "middle"]),
+        ("start", None, ["middle", "after"]),
+    ],
+)
+def test_aligned_label_slices_keep_the_original_column_interval(start, stop, retained):
+    from sklearn.compose import make_column_transformer
+
+    frame = pd.DataFrame(
+        np.arange(120).reshape(24, 5), columns=["before", "start", "middle", "end", "after"]
+    )
+    mask = [True, False, True, False, True]
+    prep = make_column_transformer(("passthrough", slice(start, stop)))
+    pipeline = make_pipeline(prep, DecisionTreeRegressor(random_state=17))
+    search = GAFeatureSelectionCV(
+        pipeline,
+        preserve_dataframe="align_named_columns",
+        population_config=PopulationConfig(warm_start_masks=[mask]),
+        population_size=4,
+        generations=0,
+        random_state=17,
+        cv=2,
+        n_jobs=1,
+        error_score="raise",
+        verbose=False,
+    ).fit(frame.iloc[:20], frame["middle"].iloc[:20], callbacks=CVBudgetStopping(1))
+
+    held_out = frame.iloc[20:]
+    np.testing.assert_array_equal(search.get_support(), mask)
+    np.testing.assert_array_equal(
+        search.best_estimator_[:-1].transform(held_out.loc[:, mask]), held_out[retained]
+    )
+
+
 def test_feature_selection_keeps_nan_validation_inside_the_pipeline():
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
@@ -889,6 +1820,665 @@ def test_feature_selection_keeps_nan_validation_inside_the_pipeline():
     )
     with pytest.raises(ValueError, match="LogisticRegression does not accept missing values"):
         selector.fit(sparse.csc_matrix(X), y)
+
+
+@pytest.mark.parametrize("as_sparse", [False, True])
+def test_feature_union_combines_imputation_and_missing_indicators_inside_folds(as_sparse):
+    from sklearn.impute import MissingIndicator, SimpleImputer
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import FeatureUnion
+
+    X, y = load_diabetes(return_X_y=True)
+    X, y = X[:90], y[:90]
+    X[::6, ::2] = np.nan
+    X[1::5, 1::2] = np.nan
+    if as_sparse:
+        X = sparse.csr_matrix(X)
+    union = FeatureUnion(
+        [
+            (
+                "values",
+                make_pipeline(SimpleImputer(strategy="median"), StandardScaler(with_mean=False)),
+            ),
+            ("missing", MissingIndicator(features="all")),
+            ("unused", "drop"),
+        ]
+    )
+    estimator = make_pipeline(union, Ridge())
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[:-12], y[:-12])
+    for row, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(estimator, X[:-12, mask], y[:-12], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][row] for k in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    reference = clone(estimator).fit(X[:-12, mask], y[:-12])
+    np.testing.assert_allclose(selector.predict(X[-12:]), reference.predict(X[-12:, mask]))
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        VotingClassifier(None),
+        VotingClassifier([None]),
+        VotingClassifier([("pending", Pipeline(steps=None))]),
+        GridSearchCV(
+            make_pipeline("passthrough", DecisionTreeClassifier()),
+            {"passthrough": np.array(None, dtype=object)},
+            cv=2,
+        ),
+        GridSearchCV(
+            make_pipeline("passthrough", DecisionTreeClassifier()),
+            {"passthrough": [123]},
+            cv=2,
+            error_score="raise",
+        ),
+    ],
+    ids=["empty_voting", "invalid_member", "pending_pipeline", "invalid_grid", "invalid_step"],
+)
+def test_unconfigured_feature_selector_can_be_inspected_before_fit(model):
+    selector = GAFeatureSelectionCV(
+        model,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    )
+    assert is_classifier(clone(selector))
+    X, y = load_iris(return_X_y=True)
+    with pytest.raises((ValueError, TypeError)) as native:
+        cross_validate(selector.estimator, X, y, cv=2, error_score="raise")
+    with pytest.raises(type(native.value)) as wrapped:
+        selector.fit(X, y)
+    assert str(wrapped.value) == str(native.value)
+
+
+@pytest.mark.parametrize("family", ["classifier", "regressor"])
+@pytest.mark.parametrize("raw", ["categories", "sparse_missing"])
+@pytest.mark.parametrize("ensemble", ["voting", "stacking", "bagging"])
+def test_ensemble_models_share_original_selected_columns(family, raw, ensemble):
+    from sklearn.ensemble import (
+        BaggingClassifier,
+        BaggingRegressor,
+        StackingClassifier,
+        StackingRegressor,
+        VotingClassifier,
+        VotingRegressor,
+    )
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression, Ridge
+
+    y = np.tile([0, 0, 1, 1], 20)
+    if raw == "categories":
+        # Both representations map to the same number in the numeric branch.
+        X = np.where(np.column_stack((y, np.tile([0, 1], 40))), "01", "1").astype(object)
+        prep = OneHotEncoder(handle_unknown="ignore")
+    else:
+        X = np.column_stack((y, np.tile([0, 1], 40))).astype(float)
+        X[::9, :] = np.nan
+        X = sparse.csr_matrix(X)
+        prep = SimpleImputer()
+    model = LogisticRegression() if family == "classifier" else Ridge()
+    second = SimpleImputer(strategy="median") if raw == "sparse_missing" else StandardScaler()
+    learners = [
+        ("a", make_pipeline(prep, model)),
+        ("b", make_pipeline(second, model)),
+        ("skip", "drop"),
+    ]
+    if ensemble == "bagging":
+        bag = BaggingClassifier if family == "classifier" else BaggingRegressor
+        estimator = bag(make_pipeline(prep, model), n_estimators=3, random_state=17)
+    elif ensemble == "stacking":
+        stack = StackingClassifier if family == "classifier" else StackingRegressor
+        passthrough = raw == "sparse_missing"
+        final = make_pipeline(SimpleImputer(), model) if passthrough else None
+        estimator = stack(learners, cv=2, passthrough=passthrough, final_estimator=final)
+    else:
+        estimator = (
+            VotingClassifier(learners, voting="soft")
+            if family == "classifier"
+            else VotingRegressor(learners)
+        )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=1,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[:-8], y[:-8])
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(estimator, X[:-8, mask], y[:-8], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    reference = clone(estimator).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(selector.predict(X[-8:]), reference.predict(X[-8:, mask]))
+
+
+@pytest.mark.parametrize("base_kind", ["pipeline", "grid", "stack"])
+def test_adaboost_regression_uses_original_categories_for_each_mask(base_kind):
+    from sklearn.ensemble import AdaBoostRegressor, StackingRegressor
+    from sklearn.dummy import DummyRegressor
+    from sklearn.linear_model import Ridge
+
+    y = np.tile([0, 1], 36)
+    X = np.where(np.column_stack((y, 1 - y)), "01", "1").astype(object)
+    encoder = OneHotEncoder(handle_unknown="ignore")
+    base = make_pipeline(encoder, DecisionTreeRegressor(max_depth=2, random_state=11))
+    if base_kind == "stack":
+        X = X.astype(str)
+        # hstack promotes the numeric prediction to a string alongside Unicode columns.
+        base = StackingRegressor(
+            [("prior", DummyRegressor(strategy="constant", constant=0.5))],
+            passthrough=True,
+            final_estimator=make_pipeline(
+                OneHotEncoder(categories=[["0.5"], ["01", "1"]]), Ridge()
+            ),
+            cv=2,
+        )
+    model = AdaBoostRegressor(base, n_estimators=2, random_state=11)
+    if base_kind == "grid":
+        model = GridSearchCV(
+            AdaBoostRegressor(n_estimators=2, random_state=11),
+            {"estimator": [base]},
+            cv=2,
+            error_score="raise",
+        )
+    selector = _fit_small_feature_selector(model, X[:-8], y[:-8], max_features=1)
+    mask = selector.get_support()
+    native = clone(model).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_array_equal(
+        selector.predict(X[-8:].tolist()), native.predict(X[-8:, mask].tolist())
+    )
+    for index, columns in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(model, X[:-8, columns], y[:-8], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{fold}_test_score"][index] for fold in range(2)]
+        np.testing.assert_allclose(actual, expected)
+    missing = X[:2].astype(object)
+    missing[0, :] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        native.predict(missing[:, mask])
+    with pytest.raises(ValueError, match="NaN"):
+        selector.predict(missing)
+
+
+@pytest.mark.parametrize("wrapper", ["direct", "grid", "pipeline_grid"])
+def test_adaboost_regression_validates_mixed_lists_before_encoding(wrapper):
+    from sklearn.ensemble import AdaBoostRegressor
+
+    X = [[1], ["1"], [2], ["2"]] * 16
+    y = np.tile([0, 0, 1, 1], 16)
+    base = make_pipeline(OneHotEncoder(), DecisionTreeRegressor(random_state=11))
+    model = AdaBoostRegressor(base, n_estimators=2, random_state=11)
+    if wrapper == "grid":
+        model = GridSearchCV(model, {"estimator": [base]}, cv=2, error_score="raise")
+    elif wrapper == "pipeline_grid":
+        model = GridSearchCV(
+            make_pipeline("passthrough", model),
+            {"adaboostregressor__n_estimators": [2]},
+            cv=2,
+            error_score="raise",
+        )
+    native = clone(model).fit(X[:-4], y[:-4])
+    selector = _fit_small_feature_selector(model, X[:-4], y[:-4], max_features=1)
+    np.testing.assert_array_equal(selector.predict(X[-4:]), native.predict(X[-4:]))
+
+
+def test_adaboost_numeric_pipeline_accepts_numeric_object_arrays():
+    from sklearn.ensemble import AdaBoostRegressor
+    from sklearn.linear_model import Ridge
+
+    X, y = load_diabetes(return_X_y=True)
+    model = AdaBoostRegressor(
+        make_pipeline(FunctionTransformer(np.log1p), Ridge()), n_estimators=2, random_state=11
+    )
+    selector = _fit_small_feature_selector(model, X[:60].astype(object), y[:60])
+    mask = selector.get_support()
+    native = clone(model).fit(X[:60, mask], y[:60])
+    np.testing.assert_allclose(selector.predict(X[60:65]), native.predict(X[60:65, mask]))
+
+
+class _PlainScaler:
+    def get_params(self, deep=True):
+        return {}
+
+    def fit(self, X, y=None):
+        self.scaler_ = StandardScaler(with_mean=False).fit(X)
+        return self
+
+    def transform(self, X):
+        return self.scaler_.transform(X)
+
+
+@pytest.mark.parametrize("data_format", ["dense", "csr"])
+def test_cached_pipeline_accepts_a_cloneable_transformer_without_tags(tmp_path, data_format):
+    features, labels = load_iris(return_X_y=True)
+    train, test = train_test_split(np.arange(len(features)), stratify=labels, random_state=11)
+    if data_format == "csr":
+        features = sparse.csr_matrix(features)
+    scaler = _PlainScaler()
+    model = make_pipeline(scaler, KNeighborsClassifier(n_neighbors=3), memory=str(tmp_path))
+    selector = _fit_small_feature_selector(model, features[train], labels[train])
+    mask = selector.get_support()
+    native = clone(model).set_params(memory=None)
+    expected = cross_val_score(native, features[train][:, mask], labels[train], cv=2)
+    assert selector.best_score_ == pytest.approx(expected.mean())
+    native.fit(features[train][:, mask], labels[train])
+    np.testing.assert_array_equal(
+        selector.predict(features[test]), native.predict(features[test][:, mask])
+    )
+    assert not hasattr(scaler, "scaler_")
+
+
+def test_adaboost_can_fit_a_custom_regressor_without_estimator_tags():
+    from sklearn.ensemble import AdaBoostRegressor
+
+    class MeanRegressor:
+        def get_params(self, deep=True):
+            return {}
+
+        def set_params(self):
+            return self
+
+        def fit(self, X, y):
+            self.mean_ = np.mean(y)
+            return self
+
+        def predict(self, X):
+            return np.full(len(X), self.mean_)
+
+    X, y = load_diabetes(return_X_y=True)
+    model = AdaBoostRegressor(MeanRegressor(), n_estimators=2, random_state=11)
+    selector = _fit_small_feature_selector(model, X[:60], y[:60])
+    mask = selector.get_support()
+    native = clone(model).fit(X[:60, mask], y[:60])
+    np.testing.assert_allclose(selector.predict(X[60:65]), native.predict(X[60:65, mask]))
+
+
+@pytest.mark.parametrize("passthrough", [False, True])
+def test_stacking_final_encoder_sees_categories_only_with_passthrough(passthrough):
+    from sklearn.ensemble import StackingClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    y = np.tile([0, 1], 36)
+    X = np.where(np.column_stack((y, 1 - y)), "01", "1").astype(object)
+    model = StackingClassifier(
+        [("numeric", make_pipeline(StandardScaler(), LogisticRegression()))],
+        final_estimator=make_pipeline(OneHotEncoder(handle_unknown="ignore"), LogisticRegression()),
+        cv=2,
+        passthrough=passthrough,
+    )
+    selector = GAFeatureSelectionCV(
+        model,
+        cv=2,
+        population_size=4,
+        generations=0,
+        max_features=1,
+        n_jobs=1,
+        random_state=17,
+        error_score="raise",
+        verbose=False,
+    ).fit(X[:-8], y[:-8])
+    mask = selector.get_support()
+    expected = clone(model).fit(X[:-8, mask], y[:-8])
+    np.testing.assert_allclose(selector.predict_proba(X[-8:]), expected.predict_proba(X[-8:, mask]))
+    if passthrough:
+        np.testing.assert_array_equal(selector.transform(X[-8:]), X[-8:, mask])
+
+
+def test_invalid_stacking_passthrough_reports_parameter_error():
+    from sklearn.ensemble import StackingClassifier
+
+    stack = StackingClassifier([("base", DummyClassifier())], passthrough=np.array([True, False]))
+    selector = GAFeatureSelectionCV(
+        stack,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        verbose=False,
+        error_score="raise",
+    )
+    with pytest.raises(ValueError, match="passthrough"):
+        selector.fit(*load_iris(return_X_y=True))
+
+
+@pytest.mark.parametrize(
+    "train_list, tune_passthrough", [(False, False), (True, False), (True, True)]
+)
+def test_stacking_passthrough_keeps_prediction_categories_with_text_lists(
+    train_list, tune_passthrough
+):
+    from sklearn.ensemble import StackingClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    labels = np.tile([0, 1], 36)
+    features = np.where(np.column_stack((labels, labels)), "01", "1")
+    # Stacking concatenates numeric probabilities and Unicode input as text.
+    encoder = OneHotEncoder(categories=[["0.5"], ["01", "1"]])
+    estimator = StackingClassifier(
+        [("prior", DummyClassifier())],
+        final_estimator=make_pipeline(encoder, LogisticRegression()),
+        passthrough=True,
+        cv=2,
+    )
+    if tune_passthrough:
+        estimator = GridSearchCV(
+            estimator.set_params(passthrough=False, final_estimator=None),
+            {
+                "passthrough": [True],
+                "final_estimator": [make_pipeline(encoder, LogisticRegression())],
+            },
+            cv=2,
+            error_score="raise",
+        )
+    train = features[:-8].tolist() if train_list else features[:-8]
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        max_features=1,
+        population_size=4,
+        generations=0,
+        verbose=False,
+        n_jobs=1,
+        random_state=17,
+        error_score="raise",
+    ).fit(train, labels[:-8])
+    mask = selector.get_support()
+    native = clone(estimator).fit(features[:-8, mask], labels[:-8])
+    for held_out in (features[-8:], features[-8:].tolist()):
+        np.testing.assert_allclose(
+            selector.predict_proba(held_out), native.predict_proba(features[-8:, mask])
+        )
+
+    selector.set_params(estimator=make_pipeline(OneHotEncoder(), LogisticRegression()))
+    np.testing.assert_allclose(
+        selector.predict_proba(features[-8:].tolist()), native.predict_proba(features[-8:, mask])
+    )
+
+
+@pytest.mark.parametrize("refit", [False, True])
+@pytest.mark.parametrize("old_imputer", [False, True])
+def test_selected_columns_keep_the_fitted_missing_value_policy(refit, old_imputer, tmp_path):
+    import pickle
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+
+    X, y = load_iris(return_X_y=True)
+    train, test, target, _ = train_test_split(X, y, stratify=y, random_state=7)
+    test[::4] = np.nan
+    model = LogisticRegression(max_iter=300)
+    selector = GAFeatureSelectionCV(
+        make_pipeline(SimpleImputer() if old_imputer else "passthrough", model),
+        population_size=4,
+        generations=0,
+        max_features=2,
+        cv=2,
+        n_jobs=1,
+        refit=refit,
+        random_state=7,
+        verbose=False,
+        error_score="raise",
+    ).fit(train, target)
+    if old_imputer and not refit:
+        # Recover the mask's original policy from a legacy file while its template is available.
+        del selector._selection_input_
+        selector = pickle.loads(pickle.dumps(selector))
+    selector.set_params(
+        estimator__steps=[
+            ("prep", "passthrough" if old_imputer else SimpleImputer()),
+            ("model", model),
+        ]
+    )
+    if old_imputer and not refit:
+        selector = pickle.loads(pickle.dumps(selector))
+    mask = selector.get_support()
+    if old_imputer:
+        for X_new in (test, sparse.csc_matrix(test)):
+            selected = selector.transform(X_new)
+            np.testing.assert_array_equal(
+                selected.toarray() if sparse.issparse(selected) else selected, test[:, mask]
+            )
+            if refit:
+                np.testing.assert_array_equal(
+                    selector.predict(X_new), selector.best_estimator_.predict(X_new[:, mask])
+                )
+        restored = selector.inverse_transform(test[:, mask])
+        np.testing.assert_array_equal(restored[:, mask], test[:, mask])
+        if refit:
+            # A previous release saved the trained winner and the newly configured
+            # template, without separate validation settings for the fitted mask.
+            path = tmp_path / "selector.pkl"
+            selector.save(path)
+            snapshot = pickle.loads(path.read_bytes())
+            snapshot["estimator_state"].pop("_selection_input_", None)
+            path.write_bytes(pickle.dumps(snapshot))
+            loaded = clone(selector)
+            loaded.load(path)
+            np.testing.assert_array_equal(loaded.predict(test), selector.predict(test))
+    else:
+        with pytest.raises(ValueError, match="NaN"):
+            selector.transform(test)
+        with pytest.raises(ValueError, match="NaN"):
+            selector.inverse_transform(test[:, mask])
+        if refit:
+            discarded = np.flatnonzero(~mask)[0]
+            held_out = train[:3].copy()
+            held_out[:, discarded] = np.nan
+            with pytest.raises(ValueError, match="NaN"):
+                selector.predict(held_out)
+        selector.fit(train, target)
+        np.testing.assert_array_equal(selector.transform(test), test[:, selector.get_support()])
+
+
+@pytest.mark.parametrize("layout", ["union", "pipeline"])
+def test_feature_selection_passes_missing_values_through_identity_steps(layout):
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import make_union
+
+    X, y = load_iris(return_X_y=True)
+    X[::6] = np.nan
+    if layout == "union":
+        preprocessing = make_union(FunctionTransformer(), SimpleImputer())
+        identity_param = "estimator__featureunion__functiontransformer__validate"
+    else:
+        preprocessing = make_pipeline(FunctionTransformer(), SimpleImputer())
+        identity_param = "estimator__pipeline__functiontransformer__validate"
+    estimator = make_pipeline(preprocessing, DecisionTreeClassifier(random_state=17))
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X, y)
+    mask = selector.get_support()
+    expected = cross_val_score(estimator, X[:, mask], y, cv=2, error_score="raise")
+    assert selector.best_score_ == pytest.approx(expected.mean())
+    finite = np.isfinite(X).all(axis=1)
+    strict = clone(selector).set_params(**{identity_param: True})
+    strict.fit(X[finite], y[finite])
+    with pytest.raises(ValueError, match="Input X contains NaN"):
+        strict.transform(X)
+
+
+def test_parallel_feature_selection_rejects_numeric_infinity_in_object_inputs():
+    from sklearn.compose import make_column_transformer
+
+    X, y = load_iris(return_X_y=True)
+    X = X.astype(object)
+    estimator = make_pipeline(
+        make_column_transformer((FunctionTransformer(), [0])), DummyClassifier()
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    X[0, -1] = "inf"
+    selector.fit(X, y)
+    X[0, -1] = np.inf
+    with pytest.raises(ValueError, match="infinity"):
+        selector.transform(X)
+    with pytest.raises(ValueError, match="infinity"):
+        selector.fit(X, y)
+
+
+@pytest.mark.parametrize("preprocessing", ["union", "columns", "encoder"])
+@pytest.mark.parametrize(
+    "layout, code_type, base",
+    [
+        ("array", "category", None),
+        ("list", "category", None),
+        ("frame", "category", None),
+        ("list", "int64", 2**53),
+        ("frame", "int64", -(2**53) - 1),
+        ("frame", "uint64", 2**64 - 2),
+        ("frame", "Int64", 2**53),
+        ("sparse_code", "int64", 2**53),
+        ("sparse_visits", "uint64", 2**64 - 2),
+    ],
+)
+def test_encoders_keep_distinct_input_categories(preprocessing, layout, code_type, base):
+    from sklearn.compose import make_column_transformer
+    from sklearn.pipeline import make_union
+
+    codes = ["01", "1"] if base is None else [base, base + 1]
+    frame = pd.DataFrame(
+        {
+            "code": pd.array([codes[0], codes[0], codes[1], codes[1]] * 16, dtype=code_type),
+            "visits": pd.array([1, 2, 1, 2] * 16, dtype="Int64" if base is None else "float64"),
+        }
+    )
+    raw = frame.to_numpy(dtype=object)
+    if layout.startswith("sparse_"):
+        column = layout.removeprefix("sparse_")
+        fill = codes[1] if column == "code" else 1.0
+        frame[column] = frame[column].astype(pd.SparseDtype(frame[column].dtype, fill))
+    X = {"array": raw, "list": raw.tolist()}.get(layout, frame)
+    y = np.tile([0, 1, 1, 0], 16)
+    encoder = OneHotEncoder(sparse_output=False)
+    if preprocessing == "columns":
+        prep = make_column_transformer((encoder, [0]), remainder=StandardScaler())
+    elif preprocessing == "union":
+        prep = make_union(encoder, StandardScaler())
+    else:
+        prep = encoder
+    classifier = make_pipeline(prep, DecisionTreeClassifier(random_state=17))
+    selector = GAFeatureSelectionCV(
+        classifier,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(X[:-8], y[:-8])
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(classifier, raw[:-8, mask], y[:-8], cv=2, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(2)]
+        np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(selector.predict(X[-8:]), y[-8:])
+    if layout.startswith("sparse_"):
+        with pytest.warns(UserWarning, match="converted to a dense numpy array"):
+            selected = selector.transform(X[-8:])
+    else:
+        selected = selector.transform(X[-8:])
+    np.testing.assert_array_equal(selected, raw[-8:, selector.get_support()])
+    if base is not None:
+        # The first two rows can be lossless in a floating array even if the
+        # full training matrix contained an ID that needed object storage.
+        for i in (0, 2):
+            np.testing.assert_array_equal(selector.predict(X[i : i + 1]), y[i : i + 1])
+
+
+@pytest.mark.parametrize("layout", ["list", "frame"])
+@pytest.mark.parametrize("invalid, message", [(np.inf, "infinity"), (1j, "Complex data")])
+def test_encoder_projections_validate_numeric_inputs(layout, invalid, message):
+    y = np.tile([0, 1], 12)
+    frame = pd.DataFrame({"code": 2**53 + y, "measurement": y.astype(float)})
+
+    def data(df):
+        return df.to_numpy(dtype=object).tolist() if layout == "list" else df
+
+    selector = GAFeatureSelectionCV(
+        make_pipeline(
+            OneHotEncoder(handle_unknown="ignore"), DecisionTreeClassifier(random_state=0)
+        ),
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(data(frame), y)
+    frame["measurement"] = invalid
+    with pytest.raises(ValueError, match=message):
+        selector.predict(data(frame))
+    if invalid == 1j:
+        with pytest.raises(ValueError, match=message):
+            selector.transform(data(frame))
+    with pytest.raises(ValueError, match=message):
+        selector.fit(data(frame), y)
+
+
+@pytest.mark.parametrize("sparse_frame", [False, True])
+def test_encoder_projection_keeps_lossless_numeric_storage_on_refit(sparse_frame):
+    from sklearn.compose import make_column_transformer
+
+    y = np.tile([0, 1], 12)
+    frame = pd.DataFrame({"id": 2**53 + y, "measurement": y.astype(float)})
+    estimator = make_pipeline(
+        make_column_transformer((StandardScaler(with_mean=False), slice(0, None))),
+        DecisionTreeClassifier(random_state=0),
+    )
+    selector = GAFeatureSelectionCV(
+        estimator,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    ).fit(frame, y)
+    assert selector.transform(frame).dtype == object
+    frame["id"] = 2**53 + 2 * y
+    if sparse_frame:
+        frame = frame.astype(
+            {"id": pd.SparseDtype("int64", 0), "measurement": pd.SparseDtype("float64", 0)}
+        )
+    selector.fit(frame, y)
+    result = selector.transform(frame)
+    assert sparse.issparse(result) == sparse_frame
+    assert result.dtype == np.float64
+    expected = frame.to_numpy()[:, selector.get_support()]
+    np.testing.assert_array_equal(result.toarray() if sparse_frame else result, expected)
+    np.testing.assert_array_equal(selector.predict(frame), selector.best_estimator_.predict(result))
 
 
 @pytest.mark.parametrize("container", [sparse.csc_matrix, sparse.csc_array])
@@ -936,12 +2526,33 @@ def test_transform_csc_converts_only_selected_columns(container, custom_transfor
     np.testing.assert_array_equal(data.toarray(), large)
 
 
-def test_transform_csc_still_validates_discarded_columns_and_output_mode():
+@pytest.mark.parametrize(
+    "mode, invalid, message",
+    [("plain", np.nan, "NaN"), ("imputer", np.inf, "infinity"), ("strict_selector", np.nan, "NaN")],
+)
+def test_transform_validates_discarded_columns_and_sparse_output_mode(mode, invalid, message):
+    from sklearn.compose import make_column_transformer
+    from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
 
+    class StrictSelector(GAFeatureSelectionCV):
+        def _more_tags(self):
+            return {**super()._more_tags(), "allow_nan": False}
+
+        def __sklearn_tags__(self):
+            tags = super().__sklearn_tags__()
+            tags.input_tags.allow_nan = False
+            return tags
+
     X, y = load_iris(return_X_y=True)
-    selector = GAFeatureSelectionCV(
-        LogisticRegression(),
+    estimator = LogisticRegression()
+    if mode != "plain":
+        estimator = make_pipeline(
+            make_column_transformer((SimpleImputer(), slice(0, None))), estimator
+        )
+    selector_type = StrictSelector if mode == "strict_selector" else GAFeatureSelectionCV
+    selector = selector_type(
+        estimator,
         cv=2,
         population_size=4,
         generations=0,
@@ -952,9 +2563,10 @@ def test_transform_csc_still_validates_discarded_columns_and_output_mode():
         refit=False,
     ).fit(X, y)
     large = np.tile(X, (80, 1))
-    large[0, np.flatnonzero(~selector.get_support())[0]] = np.nan
-    with pytest.raises(ValueError, match="Input X contains NaN"):
-        selector.transform(sparse.csc_matrix(large))
+    large[0, np.flatnonzero(~selector.get_support())[0]] = invalid
+    for data in (large, sparse.csr_matrix(large), sparse.csc_matrix(large)):
+        with pytest.raises(ValueError, match=message):
+            selector.transform(data)
     selector.set_output(transform="pandas")
     with pytest.raises(ValueError, match="scipy sparse matrix"):
         selector.transform(sparse.csc_matrix(np.tile(X, (80, 1))))
@@ -1105,7 +2717,12 @@ def test_outlier_selector_exposes_refitted_sample_scores():
         verbose=False,
     ).fit(X)
     assert is_outlier_detector(selector)
-    assert not is_outlier_detector(clone(selector).set_params(refit=False))
+    selection_only = clone(selector).set_params(refit=False)
+    assert not is_outlier_detector(selection_only)
+    pipeline = make_pipeline(selection_only)
+    assert not hasattr(pipeline, "score_samples")
+    pipeline.fit(X)
+    assert not hasattr(pipeline, "score_samples")
     expected = selector.best_estimator_.score_samples(selector.transform(X))
     np.testing.assert_array_equal(selector.score_samples(X), expected)
     assert selector.score(X) == pytest.approx(expected.mean())
@@ -1355,20 +2972,502 @@ def test_nested_pipeline_routes_groups_to_feature_finalists_only(backend, group_
 
 
 @pytest.mark.parametrize("inactive", ["refit", "final_selection", "explicit"])
-def test_pipeline_requests_no_groups_for_unused_feature_finalists(inactive):
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+def test_pipeline_requests_no_groups_for_unused_finalists(inactive, search_type):
     from sklearn import config_context
 
     with config_context(enable_metadata_routing=True):
-        selector = GAFeatureSelectionCV(
+        search = search_type(
             DecisionTreeClassifier(),
             cv=2,
             refit=inactive != "refit",
             final_selection=inactive != "final_selection",
             final_selection_cv=GroupKFold(2),
+            **({"param_grid": {"max_depth": Integer(1, 2)}} if search_type is GASearchCV else {}),
         )
         if inactive == "explicit":
-            selector.set_fit_request(groups=False)
-        assert not selector.get_metadata_routing().consumes("fit", ["groups"])
+            search.set_fit_request(groups=False)
+        assert not search.get_metadata_routing().consumes("fit", ["groups"])
+
+
+def test_pipeline_with_ungrouped_selector_allows_outer_group_kfold():
+    from sklearn import config_context
+
+    X, y = load_iris(return_X_y=True)
+    groups = np.arange(len(y)) % 6
+    selector = GAFeatureSelectionCV(
+        DecisionTreeClassifier(random_state=17),
+        cv=2,
+        refit=False,
+        population_size=4,
+        generations=0,
+        random_state=17,
+        n_jobs=1,
+        verbose=False,
+    )
+    with config_context(enable_metadata_routing=True):
+        result = cross_validate(
+            make_pipeline(selector, DecisionTreeClassifier(random_state=17)),
+            X,
+            y,
+            cv=GroupKFold(3),
+            params={"groups": groups},
+            return_indices=True,
+            return_estimator=True,
+            error_score="raise",
+        )
+    for fitted, train, test in zip(
+        result["estimator"], result["indices"]["train"], result["indices"]["test"], strict=True
+    ):
+        assert fitted.steps[0][1].groups_ is None
+        assert set(groups[train]).isdisjoint(groups[test])
+
+
+@pytest.fixture
+def validation_pipeline_options():
+    from sklearn.pipeline import Pipeline
+
+    return {"transform_input": ["X_val"]} if "transform_input" in Pipeline([]).get_params() else {}
+
+
+@pytest.mark.parametrize(
+    "named, nested", [(False, False), (True, False), (True, True), ("align_named_columns", True)]
+)
+def test_feature_masks_follow_validation_metadata_through_pipeline(
+    named, nested, tmp_path, validation_pipeline_options
+):
+    from sklearn import config_context
+    from joblib import parallel_config
+    from sklearn.compose import make_column_transformer
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    external = "X_val" in HistGradientBoostingClassifier().get_metadata_routing().fit.requests
+    X, y = load_iris(return_X_y=True, as_frame=bool(named))
+    train, validation, target, validation_y = train_test_split(
+        X, y, test_size=0.25, random_state=11, stratify=y
+    )
+
+    def columns(data, mask):
+        return data.iloc[:, mask] if named else data[:, mask]
+
+    with config_context(enable_metadata_routing=True):
+        learner = HistGradientBoostingClassifier(
+            max_iter=4, early_stopping=True, min_samples_leaf=4, random_state=11
+        )
+        if external:
+            learner = learner.set_fit_request(X_val="validation" if named else True, y_val=True)
+        estimator = make_pipeline(
+            StandardScaler(),
+            learner,
+            memory=str(tmp_path) if named else None,
+            **validation_pipeline_options,
+        )
+        if nested:
+            estimator = GridSearchCV(
+                estimator,
+                {"histgradientboostingclassifier__max_leaf_nodes": [3, 5]},
+                cv=2,
+                error_score="raise",
+            )
+        reference_estimator = clone(estimator)
+        if named == "align_named_columns":
+            estimator.estimator.set_params(
+                standardscaler=make_column_transformer((StandardScaler(), list(train.columns)))
+            )
+        selector = GAFeatureSelectionCV(
+            estimator,
+            cv=2,
+            population_size=4,
+            generations=0,
+            max_features=2,
+            final_selection=True,
+            final_selection_cv=3,
+            final_selection_top_k=2,
+            n_jobs=2 if external and not named else 1,
+            parallel_backend="population",
+            random_state=11,
+            preserve_dataframe=named,
+            verbose=False,
+            error_score="raise",
+        )
+
+        def validation_params(data):
+            key = "validation" if named else "X_val"
+            return {key: data, "y_val": validation_y} if external else {}
+
+        # Population workers receive a serialized selector when a process backend is active.
+        with parallel_config(backend="loky", inner_max_num_threads=1, idle_worker_timeout=1):
+            selector.fit(train, target, **validation_params(validation))
+
+        def native_scores(mask, cv):
+            return cross_val_score(
+                reference_estimator,
+                columns(train, mask),
+                target,
+                cv=cv,
+                error_score="raise",
+                params=validation_params(columns(validation, mask)),
+            )
+
+        for row, mask in enumerate(selector.cv_results_["features"]):
+            actual = [selector.cv_results_[f"split{i}_test_score"][row] for i in range(2)]
+            np.testing.assert_allclose(actual, native_scores(mask, 2))
+        for candidate in selector.final_selection_results_["candidates"]:
+            mask = np.asarray(candidate["params"]["features"], dtype=bool)
+            np.testing.assert_allclose(candidate["cv_scores"], native_scores(mask, 3))
+        mask = selector.get_support()
+        reduced = columns(validation, mask)
+        native = reference_estimator.fit(columns(train, mask), target, **validation_params(reduced))
+        np.testing.assert_allclose(
+            selector.predict_proba(validation), native.predict_proba(reduced)
+        )
+        winner = selector.best_estimator_
+        if nested:
+            winner, native = winner.best_estimator_, native.best_estimator_
+        np.testing.assert_allclose(winner[-1].validation_score_, native[-1].validation_score_)
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "direct",
+        "grid",
+        "randomized",
+        "genetic",
+        "tuned",
+        "double",
+        "replace_grid",
+        "replace_randomized",
+        "replace_halving_grid",
+        "replace_halving_randomized",
+        "replace_genetic",
+        "replace_classifier",
+        "replace_grid_space",
+        "replace_nested_space",
+        "step",
+    ],
+)
+def test_validation_feature_mask_is_local_to_the_routed_recipient(
+    validation_pipeline_options, wrapper
+):
+    from sklearn import config_context
+    from sklearn.pipeline import Pipeline
+
+    class ExternalDataClassifier(DummyClassifier):
+        def fit(self, X, y, *, X_val, reference):
+            self.projected_ = X_val
+            self.reference_ = reference
+            for matrix in X_val:
+                if validation_pipeline_options and np.shape(matrix)[1] != X.shape[1]:
+                    raise ValueError("Validation matrix must use the training features")
+            return super().fit(X, y)
+
+    def reference_width(y_true, y_pred, reference):
+        return reference[0].shape[1]
+
+    X, y = load_iris(return_X_y=True)
+    reference = (sparse.coo_matrix(X[:7]), X[-8:].tolist())
+    with config_context(enable_metadata_routing=True):
+        classifier = ExternalDataClassifier().set_fit_request(
+            X_val="external", reference="external"
+        )
+        pipeline = make_pipeline(FunctionTransformer(), classifier, **validation_pipeline_options)
+        scorer = make_scorer(reference_width).set_score_request(reference="external")
+        model = pipeline
+        options = {"cv": 2, "scoring": scorer, "error_score": "raise"}
+        base = wrapper.removeprefix("replace_")
+        if base in ("grid", "tuned", "double", "classifier", "grid_space", "nested_space", "step"):
+            if base in ("grid_space", "nested_space") and validation_pipeline_options:
+                pipeline.set_params(transform_input=None)
+            grid = {}
+            if base == "step":
+                # The candidate binds the alias to a different local argument.
+                pipeline.set_params(
+                    externaldataclassifier=clone(classifier).set_fit_request(X_val=False)
+                )
+                grid["externaldataclassifier"] = [classifier]
+            if wrapper == "tuned" and validation_pipeline_options:
+                # Each candidate replaces the template value before sklearn validates it.
+                pipeline.set_params(transform_input=42)
+                grid["transform_input"] = [["X_val"]]
+            model = GridSearchCV(
+                classifier if base == "classifier" else pipeline,
+                grid,
+                **options,
+            )
+        elif base == "randomized":
+            from sklearn.model_selection import RandomizedSearchCV
+
+            model = RandomizedSearchCV(pipeline, {}, n_iter=1, random_state=11, **options)
+        elif base in ("halving_grid", "halving_randomized"):
+            candidates = {"externaldataclassifier__strategy": ["prior", "most_frequent"]}
+            model = _halving_search(base, pipeline, candidates, **options)
+        elif base == "genetic":
+            from ..space import Categorical
+
+            model = GASearchCV(
+                pipeline,
+                param_grid={
+                    "externaldataclassifier__strategy": Categorical(["prior", "most_frequent"])
+                },
+                **options,
+                population_size=4,
+                generations=0,
+                n_jobs=1,
+                random_state=11,
+                verbose=False,
+            )
+        if wrapper == "double" or wrapper.startswith("replace_"):
+            replacements = {}
+            if base in ("grid_space", "nested_space"):
+                key = "transform_input"
+                if base == "nested_space":
+                    model = GridSearchCV(model, {"param_grid": [{}]}, **options)
+                    key = "estimator__transform_input"
+                if validation_pipeline_options:
+                    replacements = {"param_grid": [{key: [["X_val"]]}]}
+            elif wrapper != "double":
+                replacements = {"estimator": [clone(pipeline)]}
+            model = GridSearchCV(model, replacements, **options)
+        selector = GAFeatureSelectionCV(
+            model,
+            scoring=scorer,
+            cv=2,
+            population_size=4,
+            generations=0,
+            max_features=2,
+            n_jobs=1,
+            random_state=11,
+            verbose=False,
+            error_score="raise",
+        ).fit(X, y, external=reference)
+    assert selector.best_score_ == X.shape[1]
+    winner = selector.best_estimator_
+    template = model
+    while hasattr(template, "estimator"):
+        assert type(winner) is type(template)
+        assert type(winner.estimator) is type(template.estimator)
+        assert winner.best_score_ == X.shape[1]
+        if type(winner) is GASearchCV:
+            assert winner.estimator_ is winner.best_estimator_
+        next_template = template.estimator
+        if "estimator" in winner.best_params_:
+            next_template = clone(next_template).set_params(**winner.best_params_)
+            assert type(winner.best_params_["estimator"]) is Pipeline
+            assert all(
+                type(params["estimator"]) is Pipeline for params in winner.cv_results_["params"]
+            )
+        winner, template = winner.best_estimator_, next_template
+    assert type(winner) is Pipeline
+    fitted = winner[-1]
+    mask = selector.get_support() if validation_pipeline_options else slice(None)
+    np.testing.assert_array_equal(fitted.projected_[0].toarray(), X[:7, mask])
+    np.testing.assert_array_equal(fitted.projected_[1], X[-8:, mask])
+    np.testing.assert_array_equal(fitted.reference_[0].toarray(), X[:7])
+    np.testing.assert_array_equal(fitted.reference_[1], X[-8:])
+
+
+def _validation_label_selector(model, pipeline_options):
+    return GAFeatureSelectionCV(
+        make_pipeline(FunctionTransformer(), model, **pipeline_options),
+        scoring="accuracy",
+        max_features=2,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=11,
+        verbose=False,
+        error_score="raise",
+    )
+
+
+@pytest.mark.parametrize("grouped,nested", [(False, False), (True, False), (False, True)])
+def test_fit_predict_keeps_fit_only_metadata_in_candidate_folds(
+    validation_pipeline_options, grouped, nested
+):
+    from sklearn import config_context
+    from sklearn.utils.metadata_routing import MetadataRouter, MethodMapping
+
+    class FitReference(DummyClassifier):
+        def fit(self, X, y, *, X_val=None, groups=None):
+            if grouped:
+                assert len(groups) == len(X)
+                return super().fit(X, y)
+            expected_width = X.shape[1] if validation_pipeline_options else reference.shape[1]
+            assert X_val.shape == (len(reference), expected_width)
+            return super().fit(X, y)
+
+        def fit_predict(self, X, y):
+            return super().fit(X, y).predict(X)
+
+        def get_metadata_routing(self):
+            return MetadataRouter(owner=type(self).__name__).add(
+                fit_only=super().get_metadata_routing(),
+                method_mapping=MethodMapping().add(caller="fit", callee="fit"),
+            )
+
+    X, y = load_iris(return_X_y=True)
+    reference = X[-7:]
+    with config_context(enable_metadata_routing=True):
+        model = FitReference().set_fit_request(**{"groups" if grouped else "X_val": True})
+        selector = _validation_label_selector(model, validation_pipeline_options)
+        if nested:
+            from ..space import Categorical
+
+            inner = GASearchCV(
+                selector.estimator,
+                param_grid={"verbose": Categorical([False])},
+                scoring="accuracy",
+                population_size=4,
+                generations=0,
+                cv=2,
+                n_jobs=1,
+                random_state=11,
+                verbose=False,
+                error_score="raise",
+            )
+            selector.set_params(estimator=inner)
+        if grouped:
+            selector.set_params(cv=GroupKFold(2))
+            params = {"groups": np.arange(len(y)) % 6}
+        else:
+            params = {"X_val": reference}
+        labels = make_pipeline(selector).fit_predict(X, y, **params)
+        np.testing.assert_array_equal(labels, selector.predict(X))
+
+
+def test_fit_predict_projects_only_declared_training_metadata(validation_pipeline_options):
+    from sklearn import config_context
+
+    class ReferenceClassifier(DummyClassifier):
+        def predict(self, X, X_val=None, original=None):
+            if X_val is None:
+                return super().predict(X)
+            return np.full(len(X), X_val.sum() - original.sum())
+
+        def fit_predict(self, X, y, **params):
+            return self.fit(X, y).predict(X, **params)
+
+    X, y = load_iris(return_X_y=True)
+    reference = X[-7:]
+    with config_context(enable_metadata_routing=True):
+        model = ReferenceClassifier().set_predict_request(X_val="external", original="external")
+        selector = _validation_label_selector(model, validation_pipeline_options)
+        labels = make_pipeline(selector).fit_predict(X, y, external=reference)
+        mask = selector.get_support() if validation_pipeline_options else slice(None)
+        np.testing.assert_allclose(
+            labels, np.full(len(X), reference[:, mask].sum() - reference.sum())
+        )
+
+
+@pytest.mark.parametrize("preserve_dataframe", [False, "align_named_columns"])
+def test_nested_search_keeps_native_pipeline_for_undeclared_validation_input(
+    validation_pipeline_options,
+    preserve_dataframe,
+):
+    from sklearn import config_context
+
+    class ExternalReference(DummyClassifier):
+        def fit(self, X, y, *, reference):
+            assert reference.shape[1] == 4
+            return super().fit(X, y)
+
+    def native_score(estimator, X, y):
+        assert type(estimator) is Pipeline
+        return estimator.score(X, y)
+
+    X, y = load_iris(return_X_y=True, as_frame=bool(preserve_dataframe))
+    with config_context(enable_metadata_routing=True):
+        model = make_pipeline(
+            FunctionTransformer(), ExternalReference().set_fit_request(reference=True)
+        )
+        grid = {"transform_input": [None, ["unused"]]} if validation_pipeline_options else {}
+        search = GridSearchCV(model, grid, cv=2, scoring=native_score, error_score="raise")
+        selector = GAFeatureSelectionCV(
+            search,
+            preserve_dataframe=preserve_dataframe,
+            cv=2,
+            population_size=4,
+            generations=0,
+            max_features=2,
+            random_state=11,
+            n_jobs=1,
+            verbose=False,
+            error_score="raise",
+        ).fit(X, y, reference=X[:7])
+    assert type(selector.best_estimator_.best_estimator_) is Pipeline
+
+
+@pytest.mark.parametrize("declared", ["X_val", "sample_weight"])
+def test_unused_validation_input_preserves_native_pipeline_for_scoring(
+    validation_pipeline_options, declared
+):
+    from sklearn import config_context
+    from sklearn.pipeline import Pipeline
+
+    if validation_pipeline_options:
+        validation_pipeline_options = {"transform_input": [declared]}
+
+    def score_native(estimator, X, y):
+        assert type(estimator) is Pipeline
+        return estimator.score(X, y)
+
+    X, y = load_iris(return_X_y=True)
+    with config_context(enable_metadata_routing=True):
+        pipeline = make_pipeline(
+            DummyClassifier().set_fit_request(sample_weight=True),
+            **validation_pipeline_options,
+        )
+        search = GAFeatureSelectionCV(
+            pipeline,
+            scoring=score_native,
+            max_features=2,
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            verbose=False,
+            error_score="raise",
+        ).fit(X, y, sample_weight=np.ones(y.shape))
+    assert np.isfinite(search.best_score_)
+
+
+def test_unset_pipeline_metadata_uses_fold_error_score(validation_pipeline_options):
+    from sklearn import config_context
+    from sklearn.exceptions import UnsetMetadataPassedError
+
+    X, y = load_iris(return_X_y=True)
+    with config_context(enable_metadata_routing=True):
+        # The classifier requests weights, while the scaler has an unset request.
+        pipeline = make_pipeline(
+            StandardScaler(),
+            DummyClassifier().set_fit_request(sample_weight=True),
+            **validation_pipeline_options,
+        )
+        selector = GAFeatureSelectionCV(
+            pipeline,
+            cv=2,
+            max_features=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=11,
+            refit=False,
+            verbose=False,
+            error_score=np.nan,
+        )
+        params = {"sample_weight": X.copy()}
+        with pytest.raises(ValueError) as native:
+            cross_validate(pipeline, X, y, cv=2, params=params)
+        if isinstance(native.value, UnsetMetadataPassedError):
+            with pytest.raises(UnsetMetadataPassedError, match="not explicitly set"):
+                selector.fit(X, y, **params)
+        else:
+            with pytest.warns(FitFailedWarning, match="not explicitly set"):
+                with pytest.raises(ValueError, match="All search candidates failed to fit"):
+                    selector.fit(X, y, **params)
 
 
 def test_external_validation_routes_feature_selector_fit_and_score_metadata():
@@ -1393,6 +3492,8 @@ def test_external_validation_routes_feature_selector_fit_and_score_metadata():
             n_jobs=1,
             verbose=False,
         ).set_score_request(sample_weight="outer_weight")
+        selection_only = clone(selector).set_params(refit=False)
+        assert not selection_only.get_metadata_routing().consumes("score", ["outer_weight"])
         result = cross_validate(
             selector,
             X,
@@ -1418,6 +3519,57 @@ def test_external_validation_routes_feature_selector_fit_and_score_metadata():
         np.testing.assert_array_equal(fitted._fit_params["evaluation_weight"], evaluation[train])
         expected = accuracy_score(y[test], fitted.predict(X[test]), sample_weight=outer[test])
         assert value == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("multimetric", [False, True])
+def test_pipeline_scores_selected_features_with_held_out_costs(multimetric):
+    from sklearn import config_context
+
+    def utility(y_true, prediction, penalty=None, sample_weight=None):
+        errors = prediction != y_true
+        return -np.average(errors if penalty is None else penalty * errors, weights=sample_weight)
+
+    X, y = load_iris(return_X_y=True)
+    rows = np.arange(len(y))
+    train = rows % 3 != 0
+    costs = (y + 1.0) ** 2
+    weights = rows + 1
+    with config_context(enable_metadata_routing=True):
+        objective = make_scorer(utility).set_score_request(
+            penalty="cost", sample_weight="inner_weight"
+        )
+        secondary = make_scorer(utility).set_score_request(penalty="other_cost")
+        selector = GAFeatureSelectionCV(
+            DecisionTreeClassifier(max_depth=1, random_state=17),
+            cv=2,
+            population_size=4,
+            generations=0,
+            n_jobs=1,
+            random_state=17,
+            scoring={"utility": objective, "other": secondary} if multimetric else objective,
+            refit="utility" if multimetric else True,
+            verbose=False,
+            error_score="raise",
+        ).set_score_request(sample_weight=True)
+        pipeline = make_pipeline(selector).fit(
+            X[train], y[train], cost=costs[train], inner_weight=weights[train]
+        )
+        predictions = pipeline.predict(X[~train])
+        expected = utility(y[~train], predictions, costs[~train], weights[~train])
+        assert expected != utility(y[~train], predictions, sample_weight=weights[~train])
+        assert pipeline.score(
+            X[~train], y[~train], cost=costs[~train], sample_weight=weights[~train]
+        ) == pytest.approx(expected)
+        for key in ("inner_weight", "other_cost"):
+            with pytest.raises(TypeError, match=key):
+                pipeline.score(X[~train], y[~train], **{key: weights[~train]})
+        selector.set_params(scoring=None, refit=True)
+        assert selector.score(
+            X[~train], y[~train], cost=costs[~train], sample_weight=weights[~train]
+        ) == pytest.approx(expected)
+        pipeline.fit(X[train], y[train])
+        with pytest.raises(TypeError, match="cost"):
+            pipeline.score(X[~train], y[~train], cost=costs[~train])
 
 
 def test_feature_selection_preserves_strict_finite_validation():
@@ -2078,25 +4230,116 @@ def test_wrong_criteria():
     assert str(excinfo.value) == "Criteria must be one of ['max', 'min'], got maximization instead"
 
 
-def test_wrong_estimator():
-    clf = KMeans()
-    generations = 8
-    with pytest.raises(Exception) as excinfo:
-        evolved_estimator = GAFeatureSelectionCV(
-            clf,
-            cv=3,
-            scoring="accuracy",
-            population_size=5,
-            generations=generations,
-            tournament_size=3,
-            elitism=False,
-            verbose=False,
-            criteria="maximization",
-        )
-    assert (
-        str(excinfo.value)
-        == "KMeans() is not a valid Sklearn classifier, regressor, or outlier detector"
+@pytest.mark.parametrize("backend", ["deap", "scipy", "nevergrad", "cmaes", "pymoo"])
+def test_unlabeled_cluster_selection_scores_and_predicts_on_selected_columns(backend):
+    from sklearn.datasets import make_blobs
+    from sklearn.model_selection import KFold
+
+    if backend != "deap":
+        pytest.importorskip(backend)
+    X, _ = make_blobs(n_samples=72, n_features=4, centers=3, random_state=17)
+    train, held_out = X[:-12], X[-12:]
+    cv = KFold(3, shuffle=True, random_state=17)
+    clusterer = KMeans(n_clusters=3, n_init=1, random_state=17)
+    selector = GAFeatureSelectionCV(
+        clusterer,
+        optimizer_backend=backend,
+        cv=cv,
+        population_size=6,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        final_selection=True,
+        final_selection_cv=2,
+        verbose=False,
+        error_score="raise",
+    ).fit(train)
+    for i, mask in enumerate(selector.cv_results_["features"]):
+        expected = cross_val_score(clusterer, train[:, mask], cv=cv, error_score="raise")
+        actual = [selector.cv_results_[f"split{k}_test_score"][i] for k in range(3)]
+        np.testing.assert_allclose(actual, expected)
+    mask = selector.get_support()
+    reference = clone(clusterer).fit(train[:, mask])
+    np.testing.assert_array_equal(selector.predict(held_out), reference.predict(held_out[:, mask]))
+    assert selector.score(held_out) == pytest.approx(reference.score(held_out[:, mask]))
+    np.testing.assert_array_equal(selector.transform(held_out), held_out[:, mask])
+
+
+def test_nested_supervised_preprocessor_retains_its_target_contract():
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+    from sklearn.pipeline import Pipeline
+
+    def metric(fitted, X, y):
+        return fitted[0].score(X, y)
+
+    X, y = load_iris(return_X_y=True)
+    pipeline = make_pipeline(LinearDiscriminantAnalysis(), Pipeline([("disabled", "passthrough")]))
+    selector = GAFeatureSelectionCV(
+        pipeline,
+        scoring=metric,
+        cv=2,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
     )
+    outer = GASearchCV(selector, param_grid={"max_features": Integer(1, 3)}, scoring=metric)
+    with pytest.raises(ValueError, match="GAFeatureSelectionCV requires y"):
+        outer.fit(X)
+    selector.fit(X, y)
+    mask = selector.get_support()
+    expected = cross_val_score(pipeline, X[:, mask], y, cv=2, scoring=metric, error_score="raise")
+    assert selector.best_score_ == pytest.approx(expected.mean())
+
+
+@pytest.mark.parametrize("terminal", [None, "passthrough"])
+@pytest.mark.parametrize("refit", [False, True])
+def test_transformer_objective_selects_inputs_for_a_regression_pipeline(terminal, refit):
+    from sklearn import config_context
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import Pipeline
+
+    def held_out_variance(preprocessor, X, y):
+        return np.average(preprocessor.transform(X).var(axis=1), weights=np.abs(y[:, 1]) + 1)
+
+    X, y = load_diabetes(return_X_y=True)
+    X, y = X[:72], np.column_stack((y[:72], -y[:72]))
+    preprocessing = Pipeline([("scale", StandardScaler()), ("optional", terminal)])
+    selector = GAFeatureSelectionCV(
+        preprocessing,
+        scoring=held_out_variance,
+        cv=2,
+        refit=refit,
+        max_features=3,
+        population_size=4,
+        generations=0,
+        n_jobs=1,
+        random_state=17,
+        verbose=False,
+        error_score="raise",
+    )
+    pipeline = make_pipeline(selector, Ridge()).fit(X[:-12], y[:-12])
+    mask = selector.get_support()
+    expected = cross_val_score(
+        preprocessing, X[:-12, mask], y[:-12], cv=2, scoring=held_out_variance, error_score="raise"
+    )
+    assert selector.best_score_ == pytest.approx(expected.mean())
+    reference = Ridge().fit(X[:-12, mask], y[:-12])
+    np.testing.assert_allclose(pipeline.predict(X[-12:]), reference.predict(X[-12:, mask]))
+    assert not hasattr(selector, "predict")
+    if refit:
+        fitted = clone(preprocessing).fit(X[:-12, mask], y[:-12])
+        expected = held_out_variance(fitted, X[-12:, mask], y[-12:])
+        selector.set_params(scoring=None)
+        with config_context(enable_metadata_routing=True):
+            selector.set_score_request(sample_weight=True)
+            assert make_pipeline(selector).score(X[-12:], y[-12:]) == pytest.approx(expected)
+        with pytest.raises(TypeError, match="scor"):
+            selector.fit(X[:-12], y[:-12])
+    else:
+        assert not hasattr(selector, "score")
 
 
 def test_wrong_get_item():
@@ -2636,11 +4879,25 @@ def test_prediction_methods_require_refitted_winner(method, fitted_without_refit
         refit=not fitted_without_refit,
         random_state=0,
     )
+    pipeline = make_pipeline(selector)
     if fitted_without_refit:
+        assert not hasattr(pipeline, method)
         selector.fit(X_train[:40, :2], y_train[:40])
+        assert not hasattr(pipeline, method)
+    else:
+        assert hasattr(pipeline, method)
     args = (X_test[:, :2], y_test) if method == "score" else (X_test[:, :2],)
     with pytest.raises(NotFittedError, match="GAFeatureSelectionCV instance is not fitted"):
         getattr(selector, method)(*args)
+
+
+def test_search_only_selector_preserves_unsupported_probability_error():
+    from sklearn.linear_model import SGDClassifier
+
+    selector = GAFeatureSelectionCV(SGDClassifier(loss="hinge"), refit=False)
+    with pytest.raises(AttributeError, match="predict_proba") as missing:
+        selector.predict_proba(X_test)
+    assert not isinstance(missing.value, NotFittedError)
 
 
 class _UnrepairedMaskSelector(GAFeatureSelectionCV):

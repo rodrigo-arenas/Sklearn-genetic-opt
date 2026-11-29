@@ -33,7 +33,7 @@ param_grid = {
     "n_estimators":      Integer(50, 300),
     "max_depth":         Integer(3, 20),
     "min_samples_split": Integer(2, 20),
-    "min_samples_leaf":  Integer(1, 20),      # key for regression smoothness
+    "min_samples_leaf":  Integer(1, 20, distribution="log-uniform"),
     "max_features":      Continuous(0.1, 1.0),
     "bootstrap":         Categorical([True, False]),
 }
@@ -63,6 +63,8 @@ print("Best params:", ga.best_params_)
 
 ## Key Points
 
+With a log-uniform `min_samples_leaf`, a leaf minimum of 1 gets the same sampling probability as the entire group from 4 through 7. Every integer up to 20 remains eligible, so the search can also try smoother predictions.
+
 - **`min_samples_leaf` for regression**: Higher values smooth the output. For noisy targets, try `min_samples_leaf=5–20`. For clean data, `1–3` is fine.
 - **`neg_mean_absolute_error`**: sklearn scores are always maximized. MAE is minimized, so use the negated version.
 - **`KFold` not `StratifiedKFold`**: Stratification is for classification (balancing class proportions). For regression, use `KFold`.
@@ -70,6 +72,7 @@ print("Best params:", ga.best_params_)
 
 ## See Also
 
+- [Compare uniform and log-uniform integer sampling on a fixed budget](../advanced/compare-integer-distributions)
 - [Tune for MAE](../metrics/mae) — MAE scoring in depth
 - [Tune for RMSE](../metrics/rmse) — when to use RMSE instead
 - [Random Forest Classifier](../classification/random-forest-classifier) — classification variant
