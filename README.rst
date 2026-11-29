@@ -147,6 +147,7 @@ Go further
 * **Build a search** with the `GASearchCV`_, `GAFeatureSelectionCV`_ and `search space`_ references.
 * **Track a long run** with the `checkpoint recipe`_, `plot gallery`_ and `backend tutorial`_.
 * **Work on the project** with the `contributor guide`_ and `release notes`_.
+* **Learn from several related tables** with `scikit-link`_, a relational machine learning library by the same author.
 
 Cite sklearn-genetic-opt
 ------------------------
@@ -190,3 +191,4 @@ machine-readable metadata. For BibTeX, use:
 .. _contributor guide: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/CONTRIBUTING.md
 .. _release notes: https://sklearngeneticopt.rodrigo-arenas.com/stable/release-notes
 .. _software citation: https://github.com/rodrigo-arenas/Sklearn-genetic-opt/blob/master/CITATION.cff
+.. _scikit-link: https://github.com/rodrigo-arenas/scikit-link
