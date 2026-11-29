@@ -6,8 +6,8 @@ package:
   version: {{ version }}
 
 source:
-  url: https://pypi.io/packages/source/s/sklearn-genetic-opt/sklearn_genetic_opt-0.17.0.tar.gz
-  sha256: 99600554e33b7b274896f919ff8aeb4b46961dd96ed27c4dad14f7eda2fe8513
+  url: https://pypi.io/packages/source/s/sklearn-genetic-opt/sklearn_genetic_opt-0.18.0.tar.gz
+  sha256: c241bd48d8fad7edffc3d1b37103298b8360b8b9d0699012c4a9b4927ba6f4c3
 
 build:
   noarch: python
