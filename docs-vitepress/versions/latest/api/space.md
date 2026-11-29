@@ -9,7 +9,7 @@ You are reading the **latest (dev)** docs. For the stable version, see [stable](
 
 # Search Space
 
-The `sklearn_genetic.space` module provides three dimension types for defining the hyperparameter search space.
+The `sklearn_genetic.space` module provides three dimension types for defining the hyperparameter search space. All three accept a `random_state` for direct sampling. Pass an integer for a repeatable sequence, or pass a NumPy `RandomState` or `Generator` to advance a shared random stream.
 
 ## Integer
 
@@ -115,7 +115,7 @@ Categorical(choices, priors=None, distribution="choice", random_state=None)
 | `choices` | list | — | List of valid values. Can include `None` |
 | `priors` | list of floats | `None` | Sampling probabilities in the same order as `choices`. They must be nonnegative and sum to one. |
 | `distribution` | str | `"choice"` | Distribution used to sample this dimension. |
-| `random_state` | int or None | `None` | Seed for direct sampling of this dimension. |
+| `random_state` | int, RandomState, Generator or None | `None` | Seed or shared random stream for direct sampling. |
 
 For example, `Categorical(["gini", "entropy"], priors=[0.75, 0.25])` assigns three quarters of the sampling probability to Gini. Smart initialization stratifies the weighted draws across the available population slots. With four slots this allocation gives three Gini draws and one entropy draw before duplicate removal. With fewer slots, the search seed controls which categories receive the fractional slots. Warm starts and estimator defaults are added separately.
 

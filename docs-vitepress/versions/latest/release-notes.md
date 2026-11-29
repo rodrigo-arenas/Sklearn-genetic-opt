@@ -48,6 +48,9 @@ original environment or start a new checkpoint for 0.18.
 
 ### Search spaces and repeated proposals
 
+Pass a shared NumPy `RandomState` or `Generator` to any dimension to sample
+from the same stream. This also works with NumPy 1.26.
+
 Use `Integer(1, 256, distribution="log-uniform")` to explore a positive
 integer parameter across orders of magnitude. The five built-in optimizers
 use the same integer bins. Converting compatible SciPy distributions with

@@ -123,6 +123,13 @@ def _category_types(value):
     return type(value)
 
 
+def _dimension_rng(random_state):
+    if isinstance(random_state, np.random.RandomState):
+        # Match newer NumPy's default_rng bridge while sharing the caller's stream.
+        return np.random.Generator(random_state._bit_generator)
+    return None if random_state is None else np.random.default_rng(random_state)
+
+
 class Integer(BaseDimension):
     """class for hyperparameters search space of integer values"""
 
@@ -131,7 +138,7 @@ class Integer(BaseDimension):
         lower: Optional[int] = None,
         upper: Optional[int] = None,
         distribution: str = "uniform",
-        random_state: Optional[Union[int, np.random.Generator]] = None,
+        random_state: Optional[Union[int, np.random.RandomState, np.random.Generator]] = None,
     ) -> None:
         """
         Parameters
@@ -145,7 +152,7 @@ class Integer(BaseDimension):
         distribution : {'uniform', 'log-uniform'}, default='uniform'
             Sampling distribution. Log-uniform samples the floor of a log-uniform
             draw on [lower, upper + 1) and requires a positive lower bound.
-        random_state : int or None, RandomState instance, default=None
+        random_state : int, RandomState, Generator or None, default=None
             Pseudo random number generator state used for random dimension sampling.
         """
 
@@ -169,9 +176,7 @@ class Integer(BaseDimension):
         if distribution == "log-uniform":
             self._validate_log_bounds()
         self.random_state = random_state
-        self.rng = (
-            np.random.default_rng(self.random_state) if self.random_state is not None else None
-        )
+        self.rng = _dimension_rng(random_state)
 
     def _validate_log_bounds(self):
         if self.lower <= 0:
@@ -261,7 +266,7 @@ class Continuous(BaseDimension):
         lower: Optional[float] = None,
         upper: Optional[float] = None,
         distribution: str = "uniform",
-        random_state: Optional[Union[int, np.random.Generator]] = None,
+        random_state: Optional[Union[int, np.random.RandomState, np.random.Generator]] = None,
     ) -> None:
         """
         Parameters
@@ -274,7 +279,7 @@ class Continuous(BaseDimension):
 
         distribution : {'uniform', 'log-uniform'}, default='uniform'
             Distribution to sample initial population and mutation values.
-        random_state : int or None, RandomState instance, default=None
+        random_state : int, RandomState, Generator or None, default=None
             Pseudo random number generator state used for random dimension sampling.
         """
 
@@ -288,9 +293,7 @@ class Continuous(BaseDimension):
         self.distribution = distribution
         self._validate_bounds()
         self.random_state = random_state
-        self.rng = (
-            np.random.default_rng(self.random_state) if self.random_state is not None else None
-        )
+        self.rng = _dimension_rng(random_state)
 
         if self.distribution == ContinuousDistributions.uniform.value:
             self.rvs = stats.uniform.rvs
@@ -371,7 +374,7 @@ class Categorical(BaseDimension):
         choices: Optional[List[Any]] = None,
         priors: Optional[List[float]] = None,
         distribution: str = "choice",
-        random_state: Optional[int] = None,
+        random_state: Optional[Union[int, np.random.RandomState, np.random.Generator]] = None,
     ) -> None:
         """
         Parameters
@@ -384,7 +387,7 @@ class Categorical(BaseDimension):
 
         distribution: str, default='choice'
             Distribution to sample initial population and mutation values, currently only supports "choice".
-        random_state : int or None, RandomState instance, default=None
+        random_state : int, RandomState, Generator or None, default=None
             Pseudo random number generator state used for random dimension sampling.
         """
 
@@ -412,9 +415,7 @@ class Categorical(BaseDimension):
         self.choices = choices
         self.distribution = distribution
         self.random_state = random_state
-        self.rng = (
-            np.random.default_rng(self.random_state) if self.random_state is not None else None
-        )
+        self.rng = _dimension_rng(random_state)
 
     def __repr__(self) -> str:
         if self.priors is None:

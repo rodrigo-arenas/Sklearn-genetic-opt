@@ -255,6 +255,28 @@ def test_integer_and_continuous_random_state_zero_is_deterministic(data_object, 
     assert seq_first == seq_second
 
 
+@pytest.mark.parametrize(
+    "dimension_type, args, kwargs",
+    [
+        (Integer, (1, 100), {}),
+        (Integer, (1, 100), {"distribution": "log-uniform"}),
+        (Continuous, (0.1, 1.0), {}),
+        (Categorical, (["a", "b", "c"],), {"priors": [0.0, 0.4, 0.6]}),
+    ],
+)
+@pytest.mark.parametrize("bit_generator", [np.random.MT19937, np.random.PCG64])
+def test_dimension_samples_from_supplied_random_state(dimension_type, args, kwargs, bit_generator):
+    rng = np.random.RandomState(bit_generator(42))
+    dimension = dimension_type(*args, random_state=rng, **kwargs)
+    # A second generator starts at the same point and reproduces the existing NumPy 2.x stream.
+    reference_bits = bit_generator(42)
+    reference = dimension_type(*args, random_state=np.random.Generator(reference_bits), **kwargs)
+    reference_caller = np.random.RandomState(reference_bits)
+    for _ in range(8):
+        assert dimension.sample() == reference.sample()
+        assert rng.random_sample() == reference_caller.random_sample()
+
+
 def test_space_classes_have_complete_type_annotations():
     """random_state and sample() carry annotations on every space class (#209)."""
     import inspect
