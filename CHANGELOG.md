@@ -5,6 +5,14 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+### Fixed
+
+- `crossover_probability` and `mutation_probability` outside `[0, 1]` (including
+  NaN) now raise `ValueError` instead of silently behaving as always/never.
+  Adapter schedules are validated the same way: `initial_value`/`end_value`
+  must be probabilities and `adaptive_rate` must be finite and nonnegative
+  (at most 1 for `PotentialAdapter`).
+
 ## 0.18.0
 
 ### Search spaces
