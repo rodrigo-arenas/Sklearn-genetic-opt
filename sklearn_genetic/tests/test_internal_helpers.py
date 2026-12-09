@@ -1985,3 +1985,37 @@ def test_wide_smart_feature_initialization_limits_temporary_memory(
         tracemalloc.stop()
     assert [sum(mask) for mask in population] == np.rint(np.linspace(1, cap, size)).tolist()
     assert peak < peak_arrays * width * struct.calcsize("P")
+
+
+@pytest.mark.parametrize("tournament_size", [0, -1, 2.5, "3", True])
+def test_search_rejects_invalid_tournament_size(tournament_size):
+    X = np.random.RandomState(0).rand(20, 3)
+    y = (X[:, 0] > 0.5).astype(int)
+    search = GASearchCV(
+        DecisionTreeClassifier(random_state=0),
+        param_grid={"max_depth": Integer(2, 4)},
+        cv=2,
+        population_size=4,
+        generations=1,
+        tournament_size=tournament_size,
+        verbose=False,
+        random_state=0,
+    )
+    with pytest.raises(ValueError, match="positive integer tournament_size"):
+        search.fit(X, y)
+
+
+def test_feature_selection_rejects_invalid_tournament_size():
+    X = np.random.RandomState(0).rand(20, 3)
+    y = (X[:, 0] > 0.5).astype(int)
+    search = GAFeatureSelectionCV(
+        DecisionTreeClassifier(random_state=0),
+        cv=2,
+        population_size=4,
+        generations=1,
+        tournament_size=0,
+        verbose=False,
+        random_state=0,
+    )
+    with pytest.raises(ValueError, match="positive integer tournament_size"):
+        search.fit(X, y)
