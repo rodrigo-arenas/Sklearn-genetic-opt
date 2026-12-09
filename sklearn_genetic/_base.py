@@ -339,16 +339,20 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
         return result
 
     def _prepare_evolution(self):
-        validate_adapter(self.crossover_probability)
-        validate_adapter(self.mutation_probability)
+        # Non-DEAP engines validate the probabilities themselves in
+        # backends._validate_controls, with backend-specific errors; only
+        # apply the probability checks here on the DEAP path.
+        check_probabilities = getattr(self, "optimizer_backend", "deap") == "deap"
+        validate_adapter(self.crossover_probability, "crossover_probability", check_probabilities)
+        validate_adapter(self.mutation_probability, "mutation_probability", check_probabilities)
         initial = vars(self).setdefault("_initial_evolution", {})
         initial.update(
             crossover_adapter=self.crossover_probability, mutation_adapter=self.mutation_probability
         )
 
     def _configure_adapters(self):
-        self.crossover_adapter = check_adapter(self.crossover_probability)
-        self.mutation_adapter = check_adapter(self.mutation_probability)
+        self.crossover_adapter = check_adapter(self.crossover_probability, "crossover_probability")
+        self.mutation_adapter = check_adapter(self.mutation_probability, "mutation_probability")
 
     def __getstate__(self):
         """Exclude unpicklable DEAP internals from the serialized state."""

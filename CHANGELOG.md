@@ -10,6 +10,11 @@ for upgrade guidance and links to the API examples.
 - `tournament_size` must now be a positive integer, like the other search
   counts; zero, negative, fractional, string and boolean values previously
   reached DEAP tournament selection through silent `int()` coercion.
+- `crossover_probability` and `mutation_probability` outside `[0, 1]` (including
+  NaN) now raise `ValueError` instead of silently behaving as always/never.
+  Adapter schedules are validated the same way: `initial_value`/`end_value`
+  must be probabilities and `adaptive_rate` must be finite and nonnegative
+  (at most 1 for `PotentialAdapter`).
 
 ## 0.18.0
 

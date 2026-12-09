@@ -163,3 +163,47 @@ def test_scheduler_ascent_limits(method, params):
 
     assert scheduler.current_value <= params["end_value"]
     assert scheduler.current_value >= params["initial_value"]
+
+
+@pytest.mark.parametrize("probability", [-0.1, 1.5, float("nan"), float("inf")])
+def test_check_adapter_rejects_probability_outside_unit_interval(probability):
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        check_adapter(probability)
+
+
+@pytest.mark.parametrize(
+    "adapter",
+    [
+        ConstantAdapter(float("nan"), 0.2, 0),
+        ExponentialAdapter(1.5, 0.2, 0.1),
+        ExponentialAdapter(0.8, -0.2, 0.1),
+        ExponentialAdapter(0.8, 0.2, -0.1),
+        InverseAdapter(0.8, 0.2, -0.5),
+        PotentialAdapter(0.8, 0.2, 1.5),
+        PotentialAdapter(0.8, 0.2, float("inf")),
+    ],
+)
+def test_check_adapter_rejects_invalid_schedule(adapter):
+    with pytest.raises(ValueError):
+        check_adapter(adapter)
+
+
+def test_check_adapter_accepts_probability_boundaries():
+    assert check_adapter(0).step() == 0
+    assert check_adapter(1).step() == 1
+    adapter = PotentialAdapter(0.8, 0.2, 1)
+    assert check_adapter(adapter) is adapter
+
+
+@pytest.mark.parametrize(
+    "adapter, name, field",
+    [
+        (ExponentialAdapter(1.5, 0.2, 0.1), "crossover_probability", "initial_value"),
+        (ExponentialAdapter(0.8, -0.2, 0.1), "mutation_probability", "end_value"),
+        (ExponentialAdapter(0.8, 0.2, -0.1), "crossover_probability", "adaptive_rate"),
+        (PotentialAdapter(0.8, 0.2, 1.5), "mutation_probability", "adaptive_rate"),
+    ],
+)
+def test_check_adapter_error_names_the_parameter(adapter, name, field):
+    with pytest.raises(ValueError, match=rf"{name}\.{field} must be"):
+        check_adapter(adapter, name)
