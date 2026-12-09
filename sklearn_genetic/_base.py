@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
+from sklearn.utils.metadata_routing import _routing_enabled
 from sklearn.utils.validation import check_is_fitted
 
 try:
@@ -130,9 +131,21 @@ def history_record(history, index):
     return {key: values[index] for key, values in history.items()}
 
 
-def _callback_metadata(params):
+def _callback_metadata(estimator, params, hook):
     weight = params.get("sample_weight")
-    return None if weight is None else {"sample_weight": weight}
+    if weight is None:
+        return None
+    metadata = {"sample_weight": weight}
+    callbacks = getattr(estimator, "_skl_callbacks", None)
+    if _routing_enabled() and hasattr(callbacks, "get_metadata_routing"):
+        # From scikit-learn 1.10 the callbacks are a routing child that rejects
+        # metadata none of them requests. As in scikit-learn's estimators, pass
+        # the weights only to a hook that requests them; an unset request raises.
+        routing = callbacks.get_metadata_routing()
+        routing.route_params(params=metadata, caller=hook)
+        if not routing.consumes(hook, list(metadata)):
+            return None
+    return metadata
 
 
 def _with_sklearn_fit_callbacks(method):
@@ -147,11 +160,15 @@ def _with_sklearn_fit_callbacks(method):
         if not getattr(self, "_skl_callbacks", None):
             return method(self, X, y, *args, **params)
         root = self._init_callback_context(max_subtasks=1 + bool(self.refit))
-        data = dict(estimator=self, X=X, y=y, metadata=_callback_metadata(params))
-        root.call_on_fit_task_begin(**data)
+        data = dict(estimator=self, X=X, y=y)
+        begin = _callback_metadata(self, params, "on_fit_task_begin")
+        root.call_on_fit_task_begin(**data, metadata=begin)
         result = method(self, X, y, *args, **params)
+        end = _callback_metadata(self, params, "on_fit_task_end")
         # A shallow copy already has the winning model and, for selection, its mask.
-        root.call_on_fit_task_end(**data, reconstruction_attributes={} if self.refit else None)
+        root.call_on_fit_task_end(
+            **data, metadata=end, reconstruction_attributes={} if self.refit else None
+        )
         return result
 
     return fit
@@ -569,6 +586,12 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
 
         return checkpoint, checkpoint_context(self, optimizer, checkpoint)
 
+    def _add_callback_routing(self, router, callers=("fit",)):
+        # scikit-learn 1.10 adds the callbacks as a child of a search's router. The
+        # search calls their hooks itself (see `_callback_metadata`), and the child
+        # would forward metadata that only a callback requests to the candidate fits.
+        return router
+
     @contextmanager
     def _fit_callback_task(self, name, recipient=None, *, params=None):
         root = getattr(self, "_callback_fit_ctx", None)
@@ -576,17 +599,20 @@ class GeneticEstimatorMixin(CallbackSupportMixin):
             yield
             return
         task = root.subcontext(task_name=name)
-        metadata = _callback_metadata(self._fit_params if params is None else params)
-        data = dict(estimator=self, X=self.X_, y=self.y_, metadata=metadata)
+        params = self._fit_params if params is None else params
+        data = dict(estimator=self, X=self.X_, y=self.y_)
         propagation = (
             task.propagate_callback_context(recipient)
             if hasattr(recipient, "set_callbacks")
             else nullcontext()
         )
         with propagation:
-            task.call_on_fit_task_begin(**data)
+            begin = _callback_metadata(self, params, "on_fit_task_begin")
+            task.call_on_fit_task_begin(**data, metadata=begin)
             yield
-        task.call_on_fit_task_end(**data)
+        task.call_on_fit_task_end(
+            **data, metadata=_callback_metadata(self, params, "on_fit_task_end")
+        )
 
     def _run_optimizer(self, optimizer, runtime, checkpoint, context):
         previous_calls = self.fit_stats_.get("cross_validate_calls", 0)
