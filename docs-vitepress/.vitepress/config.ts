@@ -417,7 +417,9 @@ export default defineConfig({
 
     footer: {
       message: 'Released under the MIT License.',
-      copyright: 'Copyright © 2021–present Rodrigo Arenas Gómez',
+      copyright:
+        'Copyright © 2021–present <a href="https://www.rodrigo-arenas.com/">Rodrigo Arenas</a> Gómez · ' +
+        '<a href="https://www.rodrigo-arenas.com/en/projects/sklearn-genetic-opt/">About this project</a>',
     },
 
     search: {

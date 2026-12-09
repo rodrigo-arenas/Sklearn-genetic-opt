@@ -102,3 +102,22 @@
 .VPHome .home-extension {
   margin-top: 0;
 }
+
+/* VitePress hides the footer on pages with a sidebar; show it on every page,
+   clear of the fixed sidebar (offsets mirror VPContent.has-sidebar). */
+.Layout .VPFooter.VPFooter.has-sidebar {
+  display: block;
+}
+
+@media (min-width: 960px) {
+  .Layout .VPFooter.VPFooter.has-sidebar {
+    padding-left: calc(var(--vp-sidebar-width) + 32px);
+  }
+}
+
+@media (min-width: 1440px) {
+  .Layout .VPFooter.VPFooter.has-sidebar {
+    padding-right: calc((100vw - var(--vp-layout-max-width)) / 2 + 32px);
+    padding-left: calc((100vw - var(--vp-layout-max-width)) / 2 + var(--vp-sidebar-width) + 32px);
+  }
+}
