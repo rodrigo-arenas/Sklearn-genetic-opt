@@ -288,7 +288,8 @@ nb.md("""
     promising.
     """)
 
-nb.code("""
+nb.code(
+    """
     from sklearn_genetic.plots import plot_cv_scores, plot_score_landscape
 
     plot_score_landscape(
@@ -296,8 +297,9 @@ nb.code("""
         x="regressor__learning_rate",
         y="regressor__max_depth",
     )
-    plt.tight_layout()
-    """)
+    """,
+    output=False,
+)
 nb.figure(
     "pipeline_regression_score_landscape.png",
     "Score landscape over learning rate and max depth, colored by CV score",

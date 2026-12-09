@@ -211,17 +211,17 @@ comparison
 ```
 
 ```text
-Best CV negative RMSE: -58.5933
+Best CV negative RMSE: -58.5473
 Best params:
-{'regressor__learning_rate': 0.05,
+{'regressor__learning_rate': 0.08923425292362991,
  'regressor__loss': 'squared_error',
  'regressor__max_depth': 1,
- 'regressor__min_samples_leaf': 9,
- 'regressor__n_estimators': 119,
+ 'regressor__min_samples_leaf': 7,
+ 'regressor__n_estimators': 100,
  'regressor__subsample': 0.7807245051751381}
                        r2   rmse    mae
 default GBR        0.4303  55.46  44.72
-GA-tuned pipeline  0.4987  52.02  41.77
+GA-tuned pipeline  0.5063  51.63  41.20
 ```
 
 ```python
@@ -234,9 +234,9 @@ print(f"MAE : {baseline_metrics['mae']:.2f}  ->  {ga_metrics['mae']:.2f}   ({-ma
 ```
 
 ```text
-R2  : 0.4303  ->  0.4987   (+0.0684)
-RMSE: 55.46  ->  52.02   (-3.44)
-MAE : 44.72  ->  41.77   (-2.95)
+R2  : 0.4303  ->  0.5063   (+0.0760)
+RMSE: 55.46  ->  51.63   (-3.83)
+MAE : 44.72  ->  41.20   (-3.52)
 ```
 
 Plotting the same numbers makes the improvement on every metric obvious at a glance.
@@ -276,7 +276,7 @@ print(search.fit_stats_)
 ```
 
 ```text
-{'evaluated_candidates': 72, 'unique_candidates': 72, 'cross_validate_calls': 72, 'cache_hits': 0, 'duplicate_candidates': 0, 'skipped_invalid_candidates': 0, 'population_parallel_batches': 5, 'population_serial_batches': 0, 'random_immigrants': 0, 'local_refinement_candidates': 2}
+{'evaluated_candidates': 103, 'unique_candidates': 102, 'cross_validate_calls': 102, 'cache_hits': 1, 'duplicate_candidates': 0, 'skipped_invalid_candidates': 0, 'population_parallel_batches': 6, 'population_serial_batches': 0, 'random_immigrants': 0, 'local_refinement_candidates': 0}
 ```
 
 ```python
@@ -288,10 +288,11 @@ history[[c for c in cols if c in history.columns]].tail()
 
 ```text
    gen    fitness  fitness_max  unique_individual_ratio  genotype_diversity  stagnation_generations
-0    0 -61.243523   -59.037963                      1.0            0.722222                       0
-1    1 -59.857250   -59.037963                      0.8            0.407407                       1
-2    2 -60.193052   -59.045795                      0.6            0.388889                       2
-3    3 -59.580004   -58.664782                      0.7            0.351852                       0
+1    1 -60.849980   -60.041324                      0.8            0.774074                       0
+2    2 -59.990013   -59.152516                      0.7            0.722222                       0
+3    3 -59.553600   -58.547294                      0.8            0.762963                       0
+4    4 -59.418779   -58.547294                      0.6            0.618519                       1
+5    5 -59.418779   -58.547294                      0.6            0.618519                       2
 ```
 
 ## Visualize the Search
@@ -309,7 +310,6 @@ plot_score_landscape(
     x="regressor__learning_rate",
     y="regressor__max_depth",
 )
-plt.tight_layout()
 ```
 
 ![Score landscape over learning rate and max depth, colored by CV score](/images/pipeline_regression_score_landscape.png)
