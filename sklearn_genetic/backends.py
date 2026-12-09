@@ -93,6 +93,7 @@ def _validate_search_counts(estimator, label):
     for name, minimum, requirement in (
         ("population_size", 1, "positive"),
         ("keep_top_k", 1, "positive"),
+        ("tournament_size", 1, "positive"),
         ("generations", 0, "nonnegative"),
     ):
         value = getattr(estimator, name)

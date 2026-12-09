@@ -5,6 +5,12 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+### Fixed
+
+- `tournament_size` must now be a positive integer, like the other search
+  counts; zero, negative, fractional, string and boolean values previously
+  reached DEAP tournament selection through silent `int()` coercion.
+
 ## 0.18.0
 
 ### Search spaces
