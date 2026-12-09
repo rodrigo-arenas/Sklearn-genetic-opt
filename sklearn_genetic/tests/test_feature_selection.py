@@ -3435,11 +3435,15 @@ def test_unused_validation_input_preserves_native_pipeline_for_scoring(
 
 
 def test_unset_pipeline_metadata_uses_fold_error_score(validation_pipeline_options):
-    from sklearn import config_context
+    from sklearn import config_context, get_config
     from sklearn.exceptions import UnsetMetadataPassedError
 
     X, y = load_iris(return_X_y=True)
-    with config_context(enable_metadata_routing=True):
+    # scikit-learn 1.10 auto-requests sample_weight, which would set the scaler's request.
+    routing = {"enable_metadata_routing": True}
+    if "enable_metadata_auto_requests" in get_config():
+        routing["enable_metadata_auto_requests"] = False
+    with config_context(**routing):
         # The classifier requests weights, while the scaler has an unset request.
         pipeline = make_pipeline(
             StandardScaler(),
