@@ -3267,6 +3267,7 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self.generations = generations
         self.crossover_probability = crossover_probability
         self.mutation_probability = mutation_probability
+        self.optimizer_backend = optimizer_backend
         self._prepare_evolution()
         self.tournament_size = tournament_size
         self.elitism = elitism
@@ -3274,7 +3275,6 @@ class GASearchCV(_FinalSelectionMixin, GeneticEstimatorMixin, BaseSearchCV):
         self.keep_top_k = keep_top_k
         self.criteria = criteria
         self.param_grid = param_grid
-        self.optimizer_backend = optimizer_backend
         self.algorithm = algorithm
         self.refit = refit
         self.objective_metric = objective_metric
@@ -4508,6 +4508,7 @@ class GAFeatureSelectionCV(
         self.generations = generations
         self.crossover_probability = crossover_probability
         self.mutation_probability = mutation_probability
+        self.optimizer_backend = optimizer_backend
         self._prepare_evolution()
         self.tournament_size = tournament_size
         self.elitism = elitism
@@ -4516,7 +4517,6 @@ class GAFeatureSelectionCV(
         self.verbose = verbose
         self.keep_top_k = keep_top_k
         self.criteria = criteria
-        self.optimizer_backend = optimizer_backend
         self.algorithm = algorithm
         self.refit = refit
         self.objective_metric = objective_metric

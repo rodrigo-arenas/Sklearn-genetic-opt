@@ -193,3 +193,17 @@ def test_check_adapter_accepts_probability_boundaries():
     assert check_adapter(1).step() == 1
     adapter = PotentialAdapter(0.8, 0.2, 1)
     assert check_adapter(adapter) is adapter
+
+
+@pytest.mark.parametrize(
+    "adapter, name, field",
+    [
+        (ExponentialAdapter(1.5, 0.2, 0.1), "crossover_probability", "initial_value"),
+        (ExponentialAdapter(0.8, -0.2, 0.1), "mutation_probability", "end_value"),
+        (ExponentialAdapter(0.8, 0.2, -0.1), "crossover_probability", "adaptive_rate"),
+        (PotentialAdapter(0.8, 0.2, 1.5), "mutation_probability", "adaptive_rate"),
+    ],
+)
+def test_check_adapter_error_names_the_parameter(adapter, name, field):
+    with pytest.raises(ValueError, match=rf"{name}\.{field} must be"):
+        check_adapter(adapter, name)

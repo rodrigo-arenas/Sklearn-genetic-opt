@@ -10,8 +10,13 @@ def _validate_probability(value, name):
         raise ValueError(f"{name} must be a probability in the interval [0, 1], got {value!r}")
 
 
-def validate_adapter(adapter, name="adapter"):
-    """Validate a schedule or a constant probability without creating optimizer state."""
+def validate_adapter(adapter, name="adapter", check_probabilities=True):
+    """Validate a schedule or a constant probability without creating optimizer state.
+
+    With ``check_probabilities=False`` only the adapter type is checked; the
+    caller is then responsible for the probability ranges (non-DEAP engines
+    report those with backend-specific errors).
+    """
     if not isinstance(adapter, BaseAdapter) and (
         not isinstance(adapter, (int, float)) or isinstance(adapter, bool)
     ):
@@ -22,23 +27,28 @@ def validate_adapter(adapter, name="adapter"):
             f"number, but got {type(adapter).__name__!r}."
         )
 
+    if not check_probabilities:
+        return
+
     if not isinstance(adapter, BaseAdapter):
         _validate_probability(adapter, name)
         return
 
-    _validate_probability(adapter.initial_value, "initial_value")
-    _validate_probability(adapter.end_value, "end_value")
+    _validate_probability(adapter.initial_value, f"{name}.initial_value")
+    _validate_probability(adapter.end_value, f"{name}.end_value")
 
     rate = adapter.adaptive_rate
     if isinstance(rate, bool) or not isinstance(rate, Real) or not isfinite(rate) or rate < 0:
         raise ValueError(
-            f"adaptive_rate must be a finite number greater than or equal to 0, got {rate!r}"
+            f"{name}.adaptive_rate must be a finite number greater than or equal to 0, "
+            f"got {rate!r}"
         )
     if isinstance(adapter, PotentialAdapter) and rate > 1:
         # (1 - rate) ** step alternates in sign above 1, so the scheduled
         # probability leaves the interval between initial_value and end_value.
         raise ValueError(
-            f"adaptive_rate must be in the interval [0, 1] for PotentialAdapter, got {rate!r}"
+            f"{name}.adaptive_rate must be in the interval [0, 1] for PotentialAdapter, "
+            f"got {rate!r}"
         )
 
 
