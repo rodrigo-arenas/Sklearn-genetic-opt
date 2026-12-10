@@ -1,0 +1,4 @@
+Installed 11 packages in 2.66s
+python 3.13.5 | scikit-learn 1.9.1 | scikit-optimize 0.10.2
+best_score_ 0.959574863083635 OrderedDict({'learning_rate': 0.060386771246051366, 'max_leaf_nodes': 11})
+exit 0

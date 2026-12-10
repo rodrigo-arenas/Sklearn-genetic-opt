@@ -1,0 +1,35 @@
+python 3.13.5 | scikit-learn 1.10.0 | scikit-optimize 0.10.2
+Traceback (most recent call last):
+  File "skopt_check.py", line 20, in <module>
+    search.fit(X, y)
+    ~~~~~~~~~~^^^^^^
+  File ".v\Lib\site-packages\skopt\searchcv.py", line 542, in fit
+    super().fit(X=X, y=y, groups=groups, **fit_params)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File ".v\Lib\site-packages\sklearn\base.py", line 1403, in wrapper
+    return fit_method(estimator, *args, **kwargs)
+  File ".v\Lib\site-packages\sklearn\model_selection\_search.py", line 1141, in fit
+    self._run_search(evaluate_candidates)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File ".v\Lib\site-packages\skopt\searchcv.py", line 579, in _run_search
+    optimizers.append(self._make_optimizer(search_space))
+                      ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File ".v\Lib\site-packages\skopt\searchcv.py", line 432, in _make_optimizer
+    optimizer = Optimizer(**kwargs)
+  File ".v\Lib\site-packages\skopt\optimizer\optimizer.py", line 248, in __init__
+    base_estimator = cook_estimator(
+        base_estimator,
+    ...<2 lines>...
+        n_jobs=n_jobs,
+    )
+  File ".v\Lib\site-packages\skopt\utils.py", line 404, in cook_estimator
+    base_estimator.set_params(**kwargs)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File ".v\Lib\site-packages\sklearn\base.py", line 428, in set_params
+    raise ValueError(
+    ...<2 lines>...
+    )
+ValueError: Invalid parameter 'n_jobs' for estimator GaussianProcessRegressor(kernel=1**2 * Matern(length_scale=[1, 1], nu=2.5),
+                         n_restarts_optimizer=2, noise='gaussian',
+                         normalize_y=True, random_state=209652396). Valid parameters are: ['alpha', 'copy_X_train', 'kernel', 'n_restarts_optimizer', 'noise', 'normalize_y', 'optimizer', 'random_state'].
+exit 1

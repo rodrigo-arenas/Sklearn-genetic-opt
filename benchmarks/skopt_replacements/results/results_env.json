@@ -1,0 +1,12 @@
+{
+  "python": "3.13.5",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 165 Stepping 2, GenuineIntel",
+  "cpu_count": 12,
+  "OMP_NUM_THREADS": "1",
+  "scikit-learn": "1.10.0",
+  "numpy": "2.5.5",
+  "optuna": "5.1.0",
+  "optuna-integration": "5.1.0",
+  "sklearn-genetic-opt": "0.18.0"
+}

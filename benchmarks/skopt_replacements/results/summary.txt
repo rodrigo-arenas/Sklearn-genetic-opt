@@ -1,0 +1,29 @@
+                test_mean  test_std  cv_mean  cv_std  sec_mean  sec_std  evals  full_equiv  n
+method                                                                                       
+random             0.8411    0.0024   0.8339  0.0015  119.9286  28.9154   40.0        40.0  5
+halving_random     0.8423    0.0018   0.8354  0.0013  289.3099  21.8300  400.0        40.0  5
+optuna_tpe         0.8430    0.0018   0.8366  0.0008  132.7823  23.6716   40.0        40.0  5
+ga                 0.8429    0.0023   0.8348  0.0007  140.6805  27.3355   40.0        40.0  5
+
+| Method | Test R² (mean ± std) | Best CV R² (mean ± std) | Wall time, s (mean ± std) | Candidates evaluated | Full-data equivalents |
+|---|---|---|---|---|---|
+| RandomizedSearchCV | 0.8411 ± 0.0024 | 0.8339 ± 0.0015 | 120 ± 29 | 40 | 40.0 |
+| HalvingRandomSearchCV | 0.8423 ± 0.0018 | 0.8354 ± 0.0013 | 289 ± 22 | 400 | 40.0 |
+| OptunaSearchCV (TPE) | 0.8430 ± 0.0018 | 0.8366 ± 0.0008 | 133 ± 24 | 40 | 40.0 |
+| GASearchCV | 0.8429 ± 0.0023 | 0.8348 ± 0.0007 | 141 ± 27 | 40 | 40.0 |
+
+Per-seed test R²:
+method  random  halving_random  optuna_tpe      ga
+seed                                              
+0       0.8407          0.8395      0.8443  0.8408
+1       0.8401          0.8418      0.8443  0.8417
+2       0.8430          0.8429      0.8422  0.8428
+3       0.8439          0.8439      0.8403  0.8467
+4       0.8378          0.8435      0.8441  0.8427
+
+Best method per seed on test R²:
+OptunaSearchCV (TPE)    3
+RandomizedSearchCV      1
+GASearchCV              1
+
+wrote figures/convergence.png and figures/test_r2_and_time.png

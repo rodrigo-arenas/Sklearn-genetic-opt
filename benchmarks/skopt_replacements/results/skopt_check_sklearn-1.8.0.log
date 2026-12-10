@@ -1,0 +1,6 @@
+Downloading scikit-learn (7.6MiB)
+ Downloaded scikit-learn
+Installed 10 packages in 2.33s
+python 3.13.5 | scikit-learn 1.8.0 | scikit-optimize 0.10.2
+best_score_ 0.9542931402580526 OrderedDict({'learning_rate': 0.060386771246051366, 'max_leaf_nodes': 11})
+exit 0
