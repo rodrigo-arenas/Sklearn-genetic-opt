@@ -15,6 +15,12 @@ for upgrade guidance and links to the API examples.
   Adapter schedules are validated the same way: `initial_value`/`end_value`
   must be probabilities and `adaptive_rate` must be finite and nonnegative
   (at most 1 for `PotentialAdapter`).
+- With scikit-learn 1.10 and metadata routing enabled, `GASearchCV` and
+  `GAFeatureSelectionCV` pass `sample_weight` only to the callback hooks (set
+  with `set_callbacks`) that request it by that name; an aliased request is not
+  routed yet. A fit with weights previously raised `TypeError` when a callback did not request
+  them, and `GASearchCV.fit_transform` failed because it passed weights that only
+  a callback requested to the candidate fits.
 
 ## 0.18.0
 
