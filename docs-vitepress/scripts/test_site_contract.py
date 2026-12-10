@@ -324,6 +324,23 @@ def test_legacy_development_links_reach_equivalent_pages(old_path, new_path):
     assert f"{SITE}/versions/latest/{old_path}" not in sitemap
 
 
+@pytest.mark.parametrize(
+    ("old_path", "target"),
+    [
+        ("en/stable/index.html", "/stable/"),
+        ("en/stable/api/gasearchcv.html", "/stable/api/gasearchcv"),
+        ("en/latest/tutorials/basic_usage.html", "/stable/guide/basic-usage"),
+        ("en/stable/notebooks/Digits_decision_tree.html", "/stable/examples/"),
+    ],
+)
+def test_former_sphinx_urls_reach_stable_pages(old_path, target):
+    dist = DOCS / ".vitepress" / "dist"
+    html = (dist / old_path).read_text(encoding="utf-8")
+    assert f'http-equiv="refresh" content="0; url={target}"' in html
+    assert f'rel="canonical" href="{SITE}{target}"' in html
+    assert f"{SITE}/en/" not in (dist / "sitemap.xml").read_text(encoding="utf-8")
+
+
 def _next_release():
     major, minor = map(int, RELEASES[-1].split("."))
     return f"{major}.{minor + 1}"

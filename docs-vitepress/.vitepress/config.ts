@@ -21,6 +21,36 @@ const DOCS_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const releaseVersions = discoverReleaseVersions(DOCS_ROOT)
 const stableVersion = releaseVersions[0]
 
+// Pages of the former Sphinx site and their stable counterparts (a trailing / is a section index).
+const SPHINX_PAGES: Record<string, string> = {
+  'index': '',
+  'genindex': '',
+  'py-modindex': '',
+  'search': '',
+  'release_notes': 'release-notes',
+  'external_references': 'community/articles',
+  ...Object.fromEntries(
+    ['algorithms', 'callbacks', 'gafeatureselectioncv', 'gasearchcv', 'mlflow', 'plots', 'schedules', 'space']
+      .map((page) => [`api/${page}`, `api/${page}`]),
+  ),
+  '_modules/sklearn_genetic/callbacks/base': 'api/callbacks',
+  '_modules/sklearn_genetic/callbacks/early_stoppers': 'api/callbacks',
+  '_modules/sklearn_genetic/callbacks/loggers': 'api/callbacks',
+  '_modules/sklearn_genetic/mlflow': 'api/mlflow',
+  '_modules/sklearn_genetic/mlflow_log': 'api/mlflow',
+  ...Object.fromEntries(
+    ['adapters', 'basic_usage', 'callbacks', 'custom_callback', 'mlflow', 'reproducibility', 'understand_cv']
+      .map((page) => [`tutorials/${page}`, `guide/${page.replace(/_/g, '-')}`]),
+  ),
+  'notebooks/Boston_Houses_decision_tree': 'examples/pipeline-regression',
+  'notebooks/Digits_decision_tree': 'examples/',
+  'notebooks/Iris_feature_selection': 'examples/feature-selection',
+  'notebooks/Iris_multimetric': 'examples/multi-metric',
+  'notebooks/MLflow_logger': 'examples/mlflow-tracking',
+  'notebooks/Pipeline_prediction': 'examples/pipeline-regression',
+  'notebooks/sklearn_comparison': 'examples/sklearn-comparison',
+}
+
 // Index this standalone tutorial while it is new. After it is released, use
 // the stable URL in search results and on the homepage.
 const budgetedTutorial = 'versions/latest/tutorials/budgeted-optimizer-search'
@@ -265,6 +295,18 @@ export default defineConfig({
       writeRedirectStub(join(latest, oldPath, 'index.html'), SITE, target)
     }
     writeStableStubs(outDir, SITE, stableVersion)
+    // The former Sphinx site served /en/<version>/<page>.html on this domain;
+    // articles and answers still link there.
+    for (const [oldPage, destination] of Object.entries(SPHINX_PAGES)) {
+      const target = `/stable/${destination}`
+      const built = !destination || destination.endsWith('/') ? `${destination}index.html` : `${destination}.html`
+      if (!existsSync(join(outDir, 'stable', built))) {
+        throw new Error(`Missing legacy URL destination: ${target}`)
+      }
+      for (const version of ['stable', 'latest']) {
+        writeRedirectStub(join(outDir, 'en', version, `${oldPage}.html`), SITE, target)
+      }
+    }
   },
 
   transformPageData(pageData) {
