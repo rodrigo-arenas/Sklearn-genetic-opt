@@ -1,3 +1,4 @@
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -250,7 +251,27 @@ def test_outer_selector_observes_configured_tree_missing_value_support(original,
         )
 
 
-class _FitEvents:
+try:
+    from sklearn.callback import FitCallback
+except ImportError:  # scikit-learn < 1.9 has no callbacks; their tests skip.
+    FitCallback = object
+try:
+    from sklearn.callback import AutoPropagatedCallbackMixin
+except ImportError:  # scikit-learn < 1.10 propagates callbacks with max_propagation_depth.
+
+    class AutoPropagatedCallbackMixin:
+        pass
+
+
+# scikit-learn 1.9 passes `metadata` to the hooks. From 1.10 each hook receives
+# only the metadata it accepts, as keyword arguments.
+_HOOKS_TAKE_METADATA = (
+    FitCallback is not object
+    and "metadata" in inspect.signature(FitCallback.on_fit_task_begin).parameters
+)
+
+
+class _FitEvents(FitCallback):
     def __init__(self):
         self.events = []
 
@@ -260,13 +281,31 @@ class _FitEvents:
     def teardown(self, estimator, context):
         self.events.append(("teardown", context.task_name))
 
-    def on_fit_task_begin(self, estimator, context, *, X, y, metadata):
-        self.events.append(("begin", context.task_name, X, y, metadata))
+    if _HOOKS_TAKE_METADATA:
+
+        def on_fit_task_begin(self, estimator, context, *, X, y, metadata):
+            self.events.append(("begin", context.task_name, X, y, metadata))
+
+    else:
+
+        def on_fit_task_begin(self, estimator, context, *, X, y, sample_weight=None):
+            metadata = None if sample_weight is None else {"sample_weight": sample_weight}
+            self.events.append(("begin", context.task_name, X, y, metadata))
+
+        def _accept_sample_weight(self, hook_name):
+            # Without metadata routing, scikit-learn forwards weights to hooks that accept them.
+            return hook_name == "on_fit_task_begin"
 
     def on_fit_task_end(self, estimator, context, *, X):
         if context.task_name == "refit-with-best-params" and hasattr(estimator, "predict"):
             self.refit_predictions = estimator.predict(X)
         self.events.append(("end", context.task_name))
+
+
+class _PropagatedFitEvents(AutoPropagatedCallbackMixin, _FitEvents):
+    def __init__(self, max_propagation_depth):
+        super().__init__()
+        self.max_propagation_depth = max_propagation_depth
 
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
@@ -294,13 +333,48 @@ def test_sklearn_fit_callbacks_receive_search_and_refit(search_type, refit):
         np.testing.assert_array_equal(observer.refit_predictions, fitted.predict(features))
 
 
+@pytest.mark.skipif(
+    FitCallback is object or _HOOKS_TAKE_METADATA,
+    reason="callbacks are a metadata routing child from scikit-learn 1.10",
+)
+@pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
+@pytest.mark.parametrize("request_weights", [None, False, True])
+def test_routed_sklearn_callbacks_receive_only_requested_weights(search_type, request_weights):
+    from sklearn import config_context
+    from sklearn.exceptions import UnsetMetadataPassedError
+
+    params = {"param_grid": {"max_depth": Categorical([1, 2])}} if search_type is GASearchCV else {}
+    weights = np.linspace(1, 2, 64)
+    observer = _FitEvents()
+    tasks = ["fit", "search", "refit-with-best-params"]
+    with config_context(enable_metadata_routing=True):
+        estimator = DecisionTreeClassifier(random_state=17).set_fit_request(sample_weight=True)
+        search = _small_search(search_type, estimator, cv=2, **params).set_callbacks(observer)
+        if request_weights is None:
+            # As in scikit-learn's estimators, an unset callback request is an error.
+            with pytest.raises(UnsetMetadataPassedError, match="_FitEvents.on_fit_task_begin"):
+                search.fit(X[:64], y[:64], sample_weight=weights)
+            tasks = []
+        else:
+            # Only the begin hook accepts weights; the end hook must not receive them.
+            observer.set_on_fit_task_begin_request(sample_weight=request_weights)
+            search.fit(X[:64], y[:64], sample_weight=weights)
+    begins = [event for event in observer.events if event[0] == "begin"]
+    assert [event[1] for event in begins] == tasks
+    assert observer.events[-1] == ("teardown", "fit")
+    for event in begins:
+        if request_weights:
+            np.testing.assert_array_equal(event[4]["sample_weight"], weights)
+        else:
+            assert event[4] is None
+
+
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 def test_pipeline_propagates_native_fit_callbacks_through_the_winner(search_type):
     pytest.importorskip("sklearn.callback")
     from sklearn.decomposition import PCA
 
-    observer = _FitEvents()
-    observer.max_propagation_depth = 2
+    observer = _PropagatedFitEvents(max_propagation_depth=2)
     estimator = make_pipeline(StandardScaler(), PCA())
     options = (
         {"param_grid": {"pca__n_components": Integer(1, 2)}}
@@ -344,6 +418,8 @@ def test_fit_transform_refit_callback_receives_training_only_weights():
     weights = np.arange(len(rows)) + 1
     observer = _FitEvents()
     with config_context(enable_metadata_routing=True):
+        if not _HOOKS_TAKE_METADATA:
+            observer.set_on_fit_task_begin_request(sample_weight=True)
         estimator = WeightedRows().set_transform_request(sample_weight=True)
         search = _small_search(
             GASearchCV,
@@ -363,8 +439,7 @@ def test_fit_transform_refit_callback_receives_training_only_weights():
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 def test_winner_local_sklearn_callback_can_run_without_a_search_observer(search_type):
     pytest.importorskip("sklearn.callback")
-    observer = _FitEvents()
-    observer.max_propagation_depth = 0
+    observer = _PropagatedFitEvents(max_propagation_depth=0)
     estimator = make_pipeline(DecisionTreeClassifier(random_state=17)).set_callbacks(observer)
     params = (
         {"param_grid": {"decisiontreeclassifier__max_depth": Categorical([1, 2])}}
@@ -380,14 +455,19 @@ def test_winner_local_sklearn_callback_can_run_without_a_search_observer(search_
 
 @pytest.mark.parametrize("search_type", [GASearchCV, GAFeatureSelectionCV])
 def test_sklearn_scoring_monitor_records_the_refitted_training_score(search_type):
-    monitor = pytest.importorskip("sklearn.callback").ScoringMonitor(scoring="accuracy")
+    ScoringMonitor = pytest.importorskip("sklearn.callback").ScoringMonitor
+    # scikit-learn 1.10 renamed `scoring` to `scoring_train` and the log `data` to `train_scores`.
+    scoring, log = (
+        ("scoring", "data") if _HOOKS_TAKE_METADATA else ("scoring_train", "train_scores")
+    )
+    monitor = ScoringMonitor(**{scoring: "accuracy"})
     params = {"param_grid": {"max_depth": Categorical([1, 2])}} if search_type is GASearchCV else {}
     search = _small_search(search_type, DecisionTreeClassifier(random_state=17), cv=2, **params)
     features, labels = X[:64], y[:64]
     weights = np.linspace(1, 2, len(labels))
     search.set_callbacks(monitor).fit(features, labels, sample_weight=weights)
     expected = accuracy_score(labels, search.predict(features), sample_weight=weights)
-    rows = monitor.get_logs().data
+    rows = getattr(monitor.get_logs(), log)
     assert [(row["task_name"], row["accuracy"]) for row in rows] == [
         ("fit", pytest.approx(expected))
     ]
