@@ -17,6 +17,13 @@ search too expensive.
 
 `Stable documentation`_ · `Backend tutorial`_ · `Benchmarks`_ · `Plot gallery`_
 
+.. image:: https://raw.githubusercontent.com/rodrigo-arenas/Sklearn-genetic-opt/master/docs-vitepress/public/videos/gasearchcv.gif
+   :alt: GASearchCV explores C and gamma for an SVM. The best cross-validation accuracy rises from 94.44% to 95.19%.
+   :width: 760
+   :target: https://sklearngeneticopt.rodrigo-arenas.com/videos/sklearn-genetic-opt.mp4
+
+`Watch GASearchCV tune an SVM over 42 generations (42 seconds) <https://sklearngeneticopt.rodrigo-arenas.com/videos/sklearn-genetic-opt.mp4>`_
+
 Run your first search
 ---------------------
 
