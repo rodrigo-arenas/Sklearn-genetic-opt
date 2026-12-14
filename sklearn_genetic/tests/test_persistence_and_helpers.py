@@ -10,6 +10,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.validation import check_is_fitted
 
+from ..callbacks.base import BaseCallback
 from ..callbacks.model_checkpoint import ModelCheckpoint
 from ..genetic_search import GAFeatureSelectionCV, GASearchCV, _safe_estimator_check
 from ..space import Integer, Space
@@ -1096,3 +1097,163 @@ def test_checkpoint_reconstruction_preserves_finalist_validation(tmp_path, searc
     assert len(resumed_candidates) == 2
     assert all(candidate["reused_folds"] == 1 for candidate in resumed_candidates)
     assert reconstructed.fit_counts_["finalist_fold_fits"] == 4
+
+
+class _GenerationIndexedScorer:
+    """Picklable scorer returning a generation-indexed score stored in ``state_path``."""
+
+    def __init__(self, state_path, scores):
+        self.state_path = str(state_path)
+        self.scores = tuple(scores)
+
+    def __call__(self, estimator, X, y):
+        from pathlib import Path
+
+        generation = int(Path(self.state_path).read_text(encoding="utf-8"))
+        return float(self.scores[min(generation, len(self.scores) - 1)])
+
+
+class _AdvanceGenerationCounter(BaseCallback):
+    def __init__(self, state_path):
+        self.state_path = str(state_path)
+
+    def on_step(self, record=None, logbook=None, estimator=None):
+        from pathlib import Path
+
+        path = Path(self.state_path)
+        path.write_text(str(int(path.read_text(encoding="utf-8")) + 1), encoding="utf-8")
+        return False
+
+
+def _build_deap_telemetry_search(
+    kind, algorithm, scorer, *, generations=2, diversity_control=False
+):
+    common = dict(
+        estimator=DecisionTreeClassifier(random_state=0),
+        cv=2,
+        scoring=scorer,
+        population_size=4,
+        generations=generations,
+        crossover_probability=0.5,
+        mutation_probability=0.5,
+        algorithm=algorithm,
+        use_cache=False,
+        refit=False,
+        random_state=0,
+        n_jobs=1,
+        verbose=False,
+        diversity_control=diversity_control,
+        diversity_threshold=0.0,
+        diversity_stagnation_generations=2,
+        random_immigrants_fraction=0.25,
+        offspring_diversity_retries=3,
+    )
+    if kind == "parameters":
+        return GASearchCV(
+            param_grid={"max_depth": Integer(1, 100), "min_samples_leaf": Integer(1, 50)},
+            **common,
+        )
+    return GAFeatureSelectionCV(max_features=10, **common)
+
+
+@pytest.mark.parametrize("kind", ["parameters", "features"])
+@pytest.mark.parametrize(
+    "algorithm",
+    ["eaSimple", "eaMuPlusLambda", "eaMuCommaLambda", "eaDifferentialEvolution"],
+)
+def test_deap_checkpoint_resume_preserves_telemetry_across_generations(tmp_path, kind, algorithm):
+    """#299: DEAP resume must continue telemetry state and global generation indices."""
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=60, n_features=20, n_informative=8, random_state=0)
+    checkpoint_path = tmp_path / "telemetry_checkpoint.pkl"
+    state_path = tmp_path / "generation_index.txt"
+    state_path.write_text("0", encoding="utf-8")
+
+    scores = (0.5, 0.8, 0.6, 0.7, 0.9, 0.7)
+    scorer = _GenerationIndexedScorer(state_path, scores)
+    advance = _AdvanceGenerationCounter(state_path)
+    checkpoint = ModelCheckpoint(str(checkpoint_path))
+
+    first = _build_deap_telemetry_search(kind, algorithm, scorer, generations=2)
+    first.fit(X, y, callbacks=[checkpoint, advance])
+    assert first.history["gen"] == [0, 1, 2]
+    assert first.history["best_generation"] == [0, 1, 1]
+    assert first.history["stagnation_generations"] == [0, 0, 1]
+
+    resumed = _build_deap_telemetry_search(kind, algorithm, scorer, generations=2)
+    resumed.fit(X, y, callbacks=[checkpoint, advance])
+
+    assert resumed.history["gen"] == [0, 1, 2, 3, 4, 5]
+    assert resumed.history["fitness_best"] == [0.5, 0.8, 0.8, 0.8, 0.9, 0.9]
+    assert resumed.history["fitness_improved"] == [True, True, False, False, True, False]
+    assert resumed.history["fitness_improvement"] == pytest.approx([0.0, 0.3, 0.0, 0.0, 0.1, 0.0])
+    assert resumed.history["best_generation"] == [0, 1, 1, 1, 4, 4]
+    assert resumed.history["stagnation_generations"] == [0, 0, 1, 2, 0, 1]
+
+
+@pytest.mark.parametrize("kind", ["parameters", "features"])
+@pytest.mark.parametrize("algorithm", ["eaSimple", "eaMuPlusLambda", "eaMuCommaLambda"])
+def test_deap_checkpoint_resume_triggers_diversity_control_after_prior_stagnation(
+    tmp_path, kind, algorithm
+):
+    """#299: continued stagnation across resume must still trigger diversity control."""
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=60, n_features=20, n_informative=8, random_state=0)
+    checkpoint_path = tmp_path / "diversity_checkpoint.pkl"
+    state_path = tmp_path / "diversity_generation.txt"
+    state_path.write_text("0", encoding="utf-8")
+
+    scorer = _GenerationIndexedScorer(state_path, (0.8, 0.5, 0.5, 0.5, 0.5, 0.5))
+    advance = _AdvanceGenerationCounter(state_path)
+    checkpoint = ModelCheckpoint(str(checkpoint_path))
+
+    first = _build_deap_telemetry_search(
+        kind, algorithm, scorer, generations=2, diversity_control=True
+    )
+    first.fit(X, y, callbacks=[checkpoint, advance])
+    assert first.history["stagnation_generations"] == [0, 1, 2]
+
+    resumed = _build_deap_telemetry_search(
+        kind, algorithm, scorer, generations=2, diversity_control=True
+    )
+    resumed.fit(X, y, callbacks=[checkpoint, advance])
+
+    assert resumed.history["gen"] == [0, 1, 2, 3, 4, 5]
+    assert resumed.history["stagnation_generations"] == [0, 1, 2, 3, 4, 5]
+    assert resumed.history["diversity_control_triggered"][4] is True
+    assert resumed.history["random_immigrants"][4] > 0
+
+
+def test_deap_checkpoint_resume_handles_missing_telemetry_fields(tmp_path):
+    """Resuming a legacy DEAP snapshot lacking telemetry fields still works (#299)."""
+    X, y = load_iris(return_X_y=True)
+    checkpoint_path = tmp_path / "legacy_telemetry_checkpoint.pkl"
+    checkpoint = ModelCheckpoint(str(checkpoint_path))
+
+    def build():
+        return GASearchCV(
+            estimator=DecisionTreeClassifier(random_state=0),
+            param_grid={"max_depth": Integer(1, 10), "min_samples_leaf": Integer(1, 5)},
+            cv=2,
+            scoring="accuracy",
+            population_size=4,
+            generations=1,
+            random_state=0,
+            n_jobs=1,
+            verbose=False,
+        )
+
+    build().fit(X, y, callbacks=checkpoint)
+    saved = checkpoint.load()
+    for row in saved["logbook"]:
+        for key in ("fitness_best", "best_generation", "stagnation_generations"):
+            row.pop(key, None)
+    checkpoint_path.write_bytes(pickle.dumps(saved))
+
+    resumed = build()
+    resumed.fit(X, y, callbacks=checkpoint)
+    assert resumed.history["gen"] == [0, 1, 2, 3]
+    assert len(resumed.history["fitness_best"]) == 4
+    assert all(np.isfinite(val) for val in resumed.history["fitness_best"][2:])
