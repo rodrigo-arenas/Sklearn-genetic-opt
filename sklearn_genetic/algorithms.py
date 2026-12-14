@@ -1,6 +1,10 @@
+from numbers import Real
+
 import numpy as np
 from deap import tools
 from deap.algorithms import varAnd, varOr
+
+from ._optimizer_checkpoint import _is_nonnegative_count
 
 from .callbacks.validations import eval_callbacks
 from .evaluation import _evaluation_limit_reached, candidate_records, start_evaluation_callbacks
@@ -136,13 +140,32 @@ def _refresh_last_record_after_local_refinement(
     )
 
 
-def _seed_logbook(resume_log, stats):
-    """Continue generation numbering across a checkpoint resume (see #299).
+def _seed_telemetry_state(resume_log):
+    """Restore cumulative telemetry state across a checkpoint resume (see #299)."""
+    state = _new_telemetry_state()
+    if resume_log is None or len(resume_log) == 0:
+        return state
 
-    Without this, every resumed run restarts its local ``gen`` counter at 0,
-    so the logbook/history end up with duplicate generation indices (e.g.
-    ``0..N`` from the first run followed by another ``0..M`` after resume)
-    instead of a single, monotonically increasing sequence.
+    last = resume_log[-1]
+    best_fitness = last.get("fitness_best")
+    if isinstance(best_fitness, Real) and not isinstance(best_fitness, (bool, np.bool_)):
+        state["best_fitness"] = best_fitness
+        best_generation = last.get("best_generation")
+        stagnation_generations = last.get("stagnation_generations")
+        if _is_nonnegative_count(best_generation):
+            state["best_generation"] = int(best_generation)
+        if _is_nonnegative_count(stagnation_generations):
+            state["stagnation_generations"] = int(stagnation_generations)
+    return state
+
+
+def _seed_logbook(resume_log, stats):
+    """Continue generation numbering and telemetry across a checkpoint resume (see #299).
+
+    Without this, every resumed run restarts its local ``gen`` counter at 0
+    and resets cumulative telemetry, so the logbook/history end up with
+    duplicate generation indices and lost best-generation/stagnation state
+    instead of a single, monotonically progressing sequence.
     """
     if resume_log is not None and len(resume_log) > 0:
         logbook = resume_log
@@ -151,7 +174,7 @@ def _seed_logbook(resume_log, stats):
         logbook = tools.Logbook()
         gen_offset = 0
     logbook.header = ["gen", "nevals"] + (stats.fields if stats else []) + TELEMETRY_FIELDS
-    return logbook, gen_offset
+    return logbook, gen_offset, _seed_telemetry_state(resume_log)
 
 
 def _initialize_population(population, toolbox, callbacks, estimator, resume_log, halloffame):
@@ -373,8 +396,7 @@ def eaSimple(
     space_size = _finite_search_size(estimator, halloffame, proposal_budget)
     seen_candidates = set()
 
-    telemetry_state = _new_telemetry_state()
-    logbook, gen_offset = _seed_logbook(resume_log, stats)
+    logbook, gen_offset, telemetry_state = _seed_logbook(resume_log, stats)
 
     if halloffame is not None:
         halloffame.update(population)
@@ -385,7 +407,7 @@ def eaSimple(
         stats,
         population,
         telemetry_state,
-        gen,
+        n_gen + gen_offset,
         halloffame=halloffame,
         partial=partial,
     )
@@ -467,7 +489,7 @@ def eaSimple(
                 stats,
                 population,
                 telemetry_state,
-                gen,
+                gen + gen_offset,
                 _control_record(
                     mutation_prob,
                     selection_pressure,
@@ -607,8 +629,7 @@ def eaMuPlusLambda(
     space_size = _finite_search_size(estimator, halloffame, proposal_budget)
     seen_candidates = set()
 
-    telemetry_state = _new_telemetry_state()
-    logbook, gen_offset = _seed_logbook(resume_log, stats)
+    logbook, gen_offset, telemetry_state = _seed_logbook(resume_log, stats)
 
     if halloffame is not None:
         halloffame.update(
@@ -623,7 +644,7 @@ def eaMuPlusLambda(
         stats,
         population,
         telemetry_state,
-        gen,
+        n_gen + gen_offset,
         halloffame=halloffame,
         partial=partial,
     )
@@ -717,7 +738,7 @@ def eaMuPlusLambda(
                 stats,
                 population,
                 telemetry_state,
-                gen,
+                gen + gen_offset,
                 _control_record(
                     mutation_prob,
                     selection_pressure,
@@ -859,8 +880,7 @@ def eaMuCommaLambda(
     if halloffame is not None:
         halloffame.update(population)
 
-    telemetry_state = _new_telemetry_state()
-    logbook, gen_offset = _seed_logbook(resume_log, stats)
+    logbook, gen_offset, telemetry_state = _seed_logbook(resume_log, stats)
 
     exhausted = _update_search_coverage(estimator, population, space_size, seen_candidates)
     n_gen = gen = 0
@@ -868,7 +888,7 @@ def eaMuCommaLambda(
         stats,
         population,
         telemetry_state,
-        gen,
+        n_gen + gen_offset,
         halloffame=halloffame,
         partial=partial,
     )
@@ -942,7 +962,7 @@ def eaMuCommaLambda(
                 stats,
                 population,
                 telemetry_state,
-                gen,
+                gen + gen_offset,
                 _control_record(
                     mutation_prob,
                     selection_pressure,

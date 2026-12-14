@@ -7,6 +7,11 @@ for upgrade guidance and links to the API examples.
 
 ### Fixed
 
+- DEAP checkpoint resume now preserves cumulative telemetry state
+  (`fitness_best`, `best_generation`, `stagnation_generations`) and records
+  global generation indices across `eaSimple`, `eaMuPlusLambda`,
+  `eaMuCommaLambda`, and `eaDifferentialEvolution`, keeping
+  `diversity_control` stagnation tracking consistent across resumed phases.
 - `tournament_size` must now be a positive integer, like the other search
   counts; zero, negative, fractional, string and boolean values previously
   reached DEAP tournament selection through silent `int()` coercion.
