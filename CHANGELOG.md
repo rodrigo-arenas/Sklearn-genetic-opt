@@ -7,6 +7,9 @@ for upgrade guidance and links to the API examples.
 
 ### Fixed
 
+- `Categorical` accepts `priors` whose sum differs from one only by
+  floating-point rounding, such as `[1 / 49] * 49` or a normalized NumPy array.
+  They previously raised `ValueError`.
 - `tournament_size` must now be a positive integer, like the other search
   counts; zero, negative, fractional, string and boolean values previously
   reached DEAP tournament selection through silent `int()` coercion.

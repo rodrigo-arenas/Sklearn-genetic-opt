@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from functools import cached_property
-from math import expm1, floor, inf, isfinite, log1p, nextafter
+from math import expm1, floor, inf, isclose, isfinite, log1p, nextafter
 import random
 from struct import pack
 from sys import float_info
@@ -398,7 +398,9 @@ class Categorical(BaseDimension):
             self.priors = priors
         elif any(p < 0 for p in priors):
             raise ValueError(f"priors must be non-negative, got {priors} instead")
-        elif sum(priors) != 1:
+        # An exact comparison rejects normalized weights that are off by rounding.
+        # NumPy's sampler tolerates a slightly larger error than this.
+        elif not isclose(sum(priors), 1, rel_tol=0, abs_tol=1e-8):
             raise ValueError(
                 f"The sum of the probabilities in the priors must be one, got {sum(priors)} instead"
             )
