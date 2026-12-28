@@ -477,7 +477,8 @@ def _generation_data(logbook, metrics):
     # Newer generations can add metrics that older checkpoints did not record.
     missing = [metric for metric in metrics if not any(metric in row for row in reversed(logbook))]
     if missing:
-        raise ValueError(f"metrics missing from logbook: {missing}")
+        available = sorted({key for row in logbook for key in row})
+        raise ValueError(f"metrics missing from logbook: {missing}. Available fields: {available}")
     fitness_only = all(metric in _FITNESS_METRICS for metric in metrics)
     values = [
         _plottable_values((row.get(metric, np.nan) for row in logbook), preserve_range=fitness_only)

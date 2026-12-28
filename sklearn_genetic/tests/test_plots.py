@@ -883,6 +883,30 @@ def test_generation_plot_rejects_unavailable_metrics(rows, metrics, message):
         plot_generation_metrics(logbook, metrics=metrics)
 
 
+def test_generation_plot_lists_available_fields_across_rows_on_missing_metric():
+    from deap.tools import Logbook
+    from matplotlib import pyplot as plt
+    from ..plots import plot_generation_metrics
+
+    logbook = Logbook()
+    logbook.record(gen=0, fitness_best=0.4, old_metric=0.1)
+    logbook.record(gen=1, fitness_best=0.7, resumed_metric=0.9)
+
+    with pytest.raises(ValueError) as exc_info:
+        plot_generation_metrics(logbook, metrics=["fitness_bset"])
+
+    message = str(exc_info.value)
+    assert "metrics missing from logbook: ['fitness_bset']" in message
+    assert "['fitness_best', 'gen', 'old_metric', 'resumed_metric']" in message
+
+    ax = plot_generation_metrics(logbook, metrics=["resumed_metric"])
+    try:
+        np.testing.assert_array_equal(ax.lines[0].get_xdata(), [0, 1])
+        np.testing.assert_array_equal(ax.lines[0].get_ydata(), [np.nan, 0.9])
+    finally:
+        plt.close(ax.figure)
+
+
 @pytest.mark.parametrize(
     "plot, field_group",
     [
