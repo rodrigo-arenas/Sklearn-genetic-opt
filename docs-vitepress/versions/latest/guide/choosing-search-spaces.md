@@ -108,6 +108,33 @@ Best params     : {'n_estimators': 247, 'ccp_alpha': 0.0012, 'max_features': 'sq
 
 ---
 
+### Turn category counts into probabilities
+
+To sample tree depths in a 7:2:1 ratio, divide the counts by their sum. Keep
+the counts in the same order as the choices. Weights must be nonnegative and
+their total must be positive before dividing.
+
+```python
+import numpy as np
+
+from sklearn_genetic.space import Categorical
+
+choices = [3, 5, 10]
+counts = np.array([7, 2, 1], dtype=float)
+if np.any(counts < 0) or counts.sum() <= 0:
+    raise ValueError("Counts must be nonnegative and have a positive sum")
+probabilities = counts / counts.sum()
+
+depths = Categorical(choices, priors=probabilities.tolist(), random_state=42)
+sample = depths.sample()
+assert sample in choices
+print(sample)
+```
+
+The probabilities are 0.7, 0.2 and 0.1. A few random draws need not match
+the ratio exactly. See the [`Categorical` reference](../api/space#categorical)
+for the `priors` parameter.
+
 ## Migrating from RandomizedSearchCV
 
 Use `from_sklearn_space` when you already have a `param_distributions` mapping

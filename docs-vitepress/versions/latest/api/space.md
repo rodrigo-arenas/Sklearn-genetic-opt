@@ -117,6 +117,11 @@ Categorical(choices, priors=None, distribution="choice", random_state=None)
 | `distribution` | str | `"choice"` | Distribution used to sample this dimension. |
 | `random_state` | int, RandomState, Generator or None | `None` | Seed or shared random stream for direct sampling. |
 
+The sum is checked with an absolute tolerance of `1e-8` to accommodate
+rounding. Normalize raw counts before passing them as `priors`. See
+[Turn category counts into probabilities](../guide/choosing-search-spaces#turn-category-counts-into-probabilities)
+for a seeded example.
+
 For example, `Categorical(["gini", "entropy"], priors=[0.75, 0.25])` assigns three quarters of the sampling probability to Gini. Smart initialization stratifies the weighted draws across the available population slots. With four slots this allocation gives three Gini draws and one entropy draw before duplicate removal. With fewer slots, the search seed controls which categories receive the fractional slots. Warm starts and estimator defaults are added separately.
 
 A zero weight excludes a choice when the initializer samples this dimension. For example,
