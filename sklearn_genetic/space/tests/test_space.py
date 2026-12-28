@@ -135,6 +135,30 @@ def test_categorical_bad_parameters(data_object, parameters, message):
     assert str(excinfo.value) == message
 
 
+@pytest.mark.parametrize(
+    "priors",
+    [
+        [1 / 49] * 49,
+        np.array([7, 2, 1]) / 10,
+        np.full(10, 0.1),
+    ],
+    ids=["list-of-fractions", "normalized-counts", "numpy-array"],
+)
+@pytest.mark.parametrize("random_state", [None, 0])
+def test_categorical_accepts_priors_that_sum_to_one_up_to_rounding(priors, random_state):
+    choices = list(range(len(priors)))
+
+    dimension = Categorical(choices, priors=priors, random_state=random_state)
+
+    assert dimension.sample() in choices
+
+
+@pytest.mark.parametrize("priors", [[0.5, 0.4999999], [0.5, 0.5000001], [0.5, float("nan")]])
+def test_categorical_rejects_priors_that_do_not_sum_to_one(priors):
+    with pytest.raises(ValueError, match="must be one"):
+        Categorical(["a", "b"], priors=priors)
+
+
 def test_categorical_random_state_is_deterministic():
     """Same random_state yields the same sample sequence (#296).
 
