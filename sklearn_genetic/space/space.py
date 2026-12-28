@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from difflib import get_close_matches
 from functools import cached_property
 from math import expm1, floor, inf, isclose, isfinite, log1p, nextafter
 import random
@@ -659,12 +660,27 @@ class Space(object):
 
         unknown = [name for name in warm_start_values if name not in self.param_grid]
         if unknown:
-            raise ValueError(
+            unknown_names = sorted(unknown)
+            valid_names = sorted(self.param_grid)
+            valid_str_names = [name for name in valid_names if isinstance(name, str)]
+            suggestions = []
+            for name in unknown_names:
+                if isinstance(name, str):
+                    matches = get_close_matches(name, valid_str_names, n=1)
+                    if matches:
+                        suggestions.append((name, matches[0]))
+            message = (
                 f"warm_start_configs contains unknown hyperparameter(s) "
-                f"{sorted(unknown)} that are not in the search space. Valid "
-                f"names are {sorted(self.param_grid)}. (Check for typos, e.g. "
-                f"'max_depths' instead of 'max_depth'.)"
+                f"{unknown_names} that are not in the search space. Valid "
+                f"names are {valid_names}."
             )
+            if suggestions:
+                if len(unknown_names) == 1:
+                    message += f" Did you mean '{suggestions[0][1]}'?"
+                else:
+                    formatted = ", ".join(f"'{match}' for '{name}'" for name, match in suggestions)
+                    message += f" Did you mean {formatted}?"
+            raise ValueError(message)
 
         # Provided values must fall inside their dimension. Missing keys are
         # intentionally allowed (they are filled by sampling).

@@ -440,14 +440,56 @@ def test_nan_categorical_keys_preserve_scalar_types_and_bits_after_pickle():
 
 
 def test_sample_warm_start_rejects_unknown_key():
-    """A misspelled hyperparameter name is reported clearly (issue #220)."""
+    """A misspelled hyperparameter name is reported clearly (issue #220, #446)."""
     space = _warm_start_space()
     with pytest.raises(ValueError) as excinfo:
         space.sample_warm_start({"max_depths": 5})  # typo: should be max_depth
     message = str(excinfo.value)
     assert "max_depths" in message
     assert "not in the search space" in message
-    assert "max_depth" in message  # the valid name is suggested
+    assert "Valid names are ['criterion', 'max_depth']" in message
+    assert "Did you mean 'max_depth'?" in message
+
+    pipeline_space = Space(
+        {
+            "scaler__with_mean": Categorical([True, False]),
+            "model__n_estimators": Integer(10, 200),
+            "model__max_depth": Integer(2, 20),
+        }
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        pipeline_space.sample_warm_start({"model__n_estimtors": 50})
+    pipeline_message = str(excinfo.value)
+    assert "['model__n_estimtors']" in pipeline_message
+    assert (
+        "Valid names are ['model__max_depth', 'model__n_estimators', 'scaler__with_mean']"
+        in pipeline_message
+    )
+    assert "Did you mean 'model__n_estimators'?" in pipeline_message
+    assert "max_depths" not in pipeline_message
+
+    with pytest.raises(ValueError) as excinfo:
+        pipeline_space.sample_warm_start({"completely_unrelated": 1})
+    unrelated_message = str(excinfo.value)
+    assert "['completely_unrelated']" in unrelated_message
+    assert (
+        "Valid names are ['model__max_depth', 'model__n_estimators', 'scaler__with_mean']"
+        in unrelated_message
+    )
+    assert "Did you mean" not in unrelated_message
+
+    with pytest.raises(ValueError) as excinfo:
+        pipeline_space.sample_warm_start({"model__n_estimtors": 50, "completely_unrelated": 1})
+    mixed_message = str(excinfo.value)
+    assert "['completely_unrelated', 'model__n_estimtors']" in mixed_message
+    assert "Did you mean 'model__n_estimators' for 'model__n_estimtors'?" in mixed_message
+
+    # Partial warm starts remain valid when every provided key is in the space.
+    sampled = pipeline_space.sample_warm_start({"model__n_estimators": 50})
+    assert sampled["model__n_estimators"] == 50
+    assert 2 <= sampled["model__max_depth"] <= 20
+    assert sampled["scaler__with_mean"] in [True, False]
 
 
 def test_sample_warm_start_rejects_non_dict_config():
