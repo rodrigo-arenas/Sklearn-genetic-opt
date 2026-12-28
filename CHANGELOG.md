@@ -5,6 +5,12 @@ for upgrade guidance and links to the API examples.
 
 ## Unreleased
 
+### Search spaces
+
+- `Space._validate_warm_start_config` suggests the closest matching search-space
+  parameter name (using `difflib.get_close_matches`) when a warm-start config
+  contains a misspelled key, and omits the suggestion when no key is close.
+
 ### Fixed
 
 - `Categorical` accepts `priors` whose sum differs from one only by
