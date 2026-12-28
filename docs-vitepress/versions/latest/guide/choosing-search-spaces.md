@@ -108,6 +108,30 @@ Best params     : {'n_estimators': 247, 'ccp_alpha': 0.0012, 'max_features': 'sq
 
 ---
 
+## Convert Category Counts to Sampling Probabilities
+
+Suppose you want to sample tree depths 3, 5 and 10 in a 7:2:1 ratio.
+Put the counts in the same order as the choices and divide by their sum.
+Before dividing, check that every count is nonnegative and the total is positive.
+
+```python
+import numpy as np
+from sklearn_genetic.space import Categorical
+
+depths = [3, 5, 10]
+counts = np.array([7, 2, 1], dtype=float)
+priors = (counts / counts.sum()).tolist()
+
+max_depth = Categorical(depths, priors=priors, random_state=42)
+print(max_depth.sample())
+```
+
+The probabilities are 70% for depth 3, 20% for depth 5, and 10% for depth 10.
+The seed makes the sequence reproducible, but ten calls to `sample()` need
+not return exactly seven 3s, two 5s, and one 10.
+
+---
+
 ## Migrating from RandomizedSearchCV
 
 Use `from_sklearn_space` when you already have a `param_distributions` mapping
