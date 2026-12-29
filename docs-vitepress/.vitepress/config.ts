@@ -258,6 +258,27 @@ function versionSidebar(versionPrefix: string) {
   ]
 }
 
+// Short labels for frozen headings that cannot fit alongside a release number.
+const archiveTitles: Record<string, string> = {
+  'comparisons/grid-search-vs-genetic-algorithms.md': 'Grid vs Random vs Bayesian vs Genetic Search',
+  'comparisons/optuna-vs-sklearn-genetic-opt.md': 'Optuna vs sklearn-genetic-opt',
+  'examples/advanced-rf.md': 'Random Forest Tuning: Warm Starts and Diversity',
+  'examples/sklearn-comparison.md': 'Grid vs Random vs Genetic Search Benchmark',
+  'guide/adapters.md': 'Adaptive Mutation and Crossover Schedules',
+  'guide/advanced-optimizer-control.md': 'Diversity, Fitness Sharing and Local Search',
+  'guide/basic-usage.md': 'Getting Started with GASearchCV and GAFeatureSelectionCV',
+  'guide/feature-selection-guide.md': 'Wrapper, Filter and Embedded Feature Selection',
+  'guide/outliers.md': 'Tuning IsolationForest and LocalOutlierFactor',
+  'guide/pipeline-tuning.md': 'Tune a scikit-learn Pipeline with Genetic Algorithms',
+  'guide/reproducibility.md': 'Reproducibility and Checkpointing in Hyperparameter Tuning',
+  'recipes/feature-selection/custom-scorer.md': 'Feature Selection with a Feature Count Penalty',
+  'recipes/pipelines/preprocessing-pipeline.md': 'Tune Preprocessing and an Estimator in One Pipeline',
+  'tutorials/imbalanced-classification.md': 'Tune Classifiers on Imbalanced Data with ROC-AUC',
+  'tutorials/index.md': 'Hyperparameter Tuning Tutorials',
+  'tutorials/tune-logistic-regression.md': 'Tune Logistic Regression with Genetic Algorithms',
+  'tutorials/tune-svm.md': 'Tune SVM Hyperparameters: C, Kernel and Gamma',
+}
+
 export default defineConfig({
   title: PACKAGE_NAME,
   description: 'Evolutionary hyperparameter tuning and feature selection for scikit-learn',
@@ -319,6 +340,22 @@ export default defineConfig({
       pageData.description = `Released documentation for sklearn-genetic-opt ${release}. Find examples and API references for hyperparameter tuning and feature selection with scikit-learn.`
       pageData.titleTemplate = false
     }
+    const versioned = pageData.relativePath.match(/^versions\/(latest|\d+\.\d+)\/(.+)$/)
+    if (versioned && versioned[2] !== 'index.md') {
+      const [, version, path] = versioned
+      const label = version === 'latest' ? 'dev' : `v${version}`
+      const suffix = ` | ${label}`
+      const title = pageData.title.length + suffix.length < 70
+        ? pageData.title
+        : archiveTitles[path] ?? pageData.title
+      const branded = `${title} | ${PACKAGE_NAME} ${label}`
+      pageData.title = branded.length < 70 ? branded : title + suffix
+      pageData.description = `${label === 'dev' ? 'Development' : label}: ${pageData.description}`
+      pageData.titleTemplate = false
+    }
+    if (`${pageData.title} | ${PACKAGE_NAME}`.length >= 70) {
+      pageData.titleTemplate = false
+    }
     const pageTitle = pageData.titleTemplate === false
       ? pageData.title
       : pageData.title
@@ -339,6 +376,8 @@ export default defineConfig({
     if (pageData.relativePath.startsWith('versions/latest/') && !counterpart &&
         cleanPath !== budgetedTutorial) {
       pageData.frontmatter.head.push(['meta', { name: 'robots', content: 'noindex,follow' }])
+    } else if (pageData.relativePath !== '404.md') {
+      pageData.frontmatter.head.push(['meta', { name: 'robots', content: 'max-image-preview:large' }])
     }
     pageData.frontmatter.head.push(
       ['link', { rel: 'canonical',           href: pageUrl }],

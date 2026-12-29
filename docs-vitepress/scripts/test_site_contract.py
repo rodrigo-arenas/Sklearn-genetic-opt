@@ -29,6 +29,32 @@ RELEASES = sorted(
 )
 
 
+def test_rendered_search_metadata_across_versions():
+    dist = DOCS / ".vitepress" / "dist"
+    seen = {"title": {}, "description": {}}
+    for root in (dist / "stable", dist / "versions"):
+        for page in root.rglob("*.html"):
+            head = page.read_text(encoding="utf-8").split("</head>", 1)[0]
+            if 'name="robots" content="noindex,follow"' in head and "refresh" in head:
+                continue
+            title = unescape(re.search(r"<title>([^<]+)</title>", head)[1])
+            assert len(title) < 70, (page, title)
+            for field, value in (
+                ("title", title),
+                (
+                    "description",
+                    unescape(re.search(r'<meta name="description" content="([^"]+)"', head)[1]),
+                ),
+            ):
+                assert value not in seen[field], (page, seen[field].get(value), value)
+                seen[field][value] = page
+                for key in (f'property="og:{field}"', f'name="twitter:{field}"'):
+                    assert unescape(re.search(rf'<meta {key} content="([^"]+)"', head)[1]) == value
+            if "noindex" not in head:
+                assert "max-image-preview:large" in head, page
+    assert len(seen["title"]) > len(RELEASES)
+
+
 def test_built_site_advertises_only_indexable_pages():
     dist = DOCS / ".vitepress" / "dist"
     robots = (dist / "robots.txt").read_text(encoding="utf-8")
