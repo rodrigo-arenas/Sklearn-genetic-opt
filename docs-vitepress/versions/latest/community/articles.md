@@ -54,6 +54,9 @@ promotional.
 9. [Hyperparameter Tuning Made Easy with GASearchCV](https://dev.to/shivampandey261/hyperparameter-tuning-made-easy-with-gasearchcv-26b6)  
    Shivam Pandey (@shivampandey261) on dev.to. Walks through tuning a random forest on Iris with `GASearchCV`, from defining the search space to checking test accuracy.
 
+10. [Picking 4 of 24 robot sensors with GAFeatureSelectionCV](https://github.com/Dharun235/robot-sensor-selection)  
+    Dharunkumar Senthilkumar (@Dharun235) on GitHub. A short walkthrough of feature selection with `GAFeatureSelectionCV` on robot sensor data, using time-ordered splits and imbalanced classes.
+
 ## Research use
 
 - [Predicting Machine Activity of Forwarders Using J1939 CAN Bus Data and Machine Learning](https://crojfe.com/archive/volume-48-no-1/predicting-machine-activity-of-forwarders-using-j1939-can-bus-data-and-machine-learning/)
